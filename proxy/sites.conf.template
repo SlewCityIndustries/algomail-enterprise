@@ -1,0 +1,76 @@
+# Copyright (c) 2026 SlewCityIndustries
+# Licensed under the MIT License. See LICENSE file in the project root.
+#
+# The sites of the bundled reverse proxy. 40-algomail.sh replaces the @...@ words with values from .env.
+# Certificates are in /run/proxy/certs/<host>/: Let's Encrypt's when certbot has one, a temporary one before.
+
+# Proxies in front of this one (such as Cloudflare) whose X-Forwarded-For is believed (TRUSTED_PROXIES).
+@REAL_IP_FROM@
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+
+# Port 80: Let's Encrypt's challenges for certbot, and a redirect to HTTPS.
+server {
+    listen 80;
+    server_name @PORTAL_HOST@ @GATEWAY_HOST@;
+    location /.well-known/acme-challenge/ {
+        root /var/www/acme;
+        default_type text/plain;
+    }
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# Any other name, or a bare IP address: no answer.
+server {
+    listen 80 default_server;
+    return 444;
+}
+server {
+    listen 443 ssl default_server;
+    ssl_reject_handshake on;
+}
+
+# Portal: payment pages, administration, self-service and the agent API.
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name @PORTAL_HOST@;
+    ssl_certificate     /run/proxy/certs/@PORTAL_HOST@/fullchain.pem;
+    ssl_certificate_key /run/proxy/certs/@PORTAL_HOST@/privkey.pem;
+    client_max_body_size 2m;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    # Also here: behind Cloudflare with "Always Use HTTPS", Let's Encrypt's check arrives over HTTPS.
+    location /.well-known/acme-challenge/ {
+        root /var/www/acme;
+        default_type text/plain;
+    }
+    location / {
+        set $portal http://portal:8080;
+        proxy_pass $portal;
+        include /etc/nginx/algomail/proxy_params.conf;
+    }
+}
+
+# The mail server's name. Nothing to see on the web: certbot keeps a certificate for it, which Postfix
+# uses (certsync copies it).
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name @GATEWAY_HOST@;
+    ssl_certificate     /run/proxy/certs/@GATEWAY_HOST@/fullchain.pem;
+    ssl_certificate_key /run/proxy/certs/@GATEWAY_HOST@/privkey.pem;
+    default_type text/plain;
+    return 200 "This is a mail gateway.\n";
+}
+
+# For the container's health check only.
+server {
+    listen 127.0.0.1:8081;
+    location = /healthz {
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+}

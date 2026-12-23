@@ -1,0 +1,5 @@
+# One address, domain or pattern per line; a note may follow after a comma.
+partner.example, main supplier
+*.bank.example, including subdomains
+invoices@accounting.example, monthly invoices
+no-reply-*@tickets.example

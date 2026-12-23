@@ -1,0 +1,15 @@
+groups:
+  - name: algomail
+    rules:
+      - alert: AlgoMailBackendNotAccepting
+        expr: algomail_outbox_oldest_seconds{kind="relay"} > 900
+        annotations: { summary: "Accepted mail has waited for the backend for more than 15 minutes" }
+      - alert: AlgoMailWorkerSilent
+        expr: algomail_heartbeat_age_seconds{name="job:heartbeat"} > 600 or absent(algomail_heartbeat_age_seconds{name="job:heartbeat"})
+        for: 2m
+        annotations: { summary: "The worker has not reported for 10 minutes" }
+      - alert: AlgoMailProblem
+        expr: algomail_problems > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "The AlgoMail overview page lists a problem" }
