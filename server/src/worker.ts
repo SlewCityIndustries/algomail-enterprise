@@ -3,7 +3,7 @@
 
 import { hostname } from 'node:os';
 import { loadDkimKey } from './config.js';
-import { migrate, pool, waitForDb } from './db.js';
+import { closeDb, migrate, pool, waitForDb } from './db.js';
 import { alert, alone, beat, sendDigests } from './jobs.js';
 import { log } from './log.js';
 import { cleanup } from './messages.js';
@@ -49,7 +49,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     stopping = true;
     timers.forEach(clearTimeout);
     // Let a delivery in progress finish, so that its result is written down.
-    void Promise.allSettled([...running]).then(() => pool.end()).then(() => process.exit(0));
+    void Promise.allSettled([...running]).then(closeDb).then(() => process.exit(0));
     setTimeout(() => process.exit(0), 25_000).unref();
   });
 }

@@ -3,18 +3,23 @@
 
 import { SMTPServer } from 'smtp-server';
 import { config } from './config.js';
-import { audit, one, pool, rows, tx } from './db.js';
+import { audit, count, one, pool, rows, tx } from './db.js';
 import { readBounceAddress } from './crypto.js';
 import { parseAddress, ROLE_ADDRESSES } from './address.js';
 import { findRecipient, type Recipient } from './domains.js';
 import { isLearnAddress, learnFrom } from './learn.js';
 import { acceptIncoming } from './messages.js';
+import { mailMemory, SMALL_MESSAGE, type Lease } from './memory.js';
 import { checkAuth, dropForged, parseMail, type Dkim, type Resolver } from './mime.js';
+import { TOO_MUCH, tooManyStrangers } from './policy.js';
 import { getSettings } from './settings.js';
 import { scoreMail } from './spam.js';
 import { log } from './log.js';
 
 const smtpError = (code: number, message: string): Error => Object.assign(new Error(message), { responseCode: code });
+
+/** How long a large message waits for its turn. Shorter than Postfix waits for us: smtpd_proxy_timeout in postfix/entrypoint.sh. */
+const MAX_WAIT_MS = 90_000;
 
 /**
  * The before-queue filter behind Postfix. Postfix passes a complete message on while the sending server still waits
@@ -25,15 +30,41 @@ export function createFilterServer(dkim: Dkim, resolver?: Resolver): SMTPServer 
   return new SMTPServer({
     name: 'gateway', banner: 'AlgoMail', logger: false, disabledCommands: ['AUTH', 'STARTTLS'],
     size: config.maxMessageBytes + 65_536,   // Postfix enforces the limit and then adds a Received field
-    maxClients: 50, useXForward: true,       // Postfix reports the real client's address and HELO, which SPF needs
+    maxClients: 110,                         // more than Postfix has processes for port 25 (master.cf), so it never has to wait
+    socketTimeout: 150_000,                  // a connection is idle while its message waits for memory
+    useXForward: true,                       // Postfix reports the real client's address and HELO, which SPF needs
 
     onData(stream, session, done) {
       const chunks: Buffer[] = [];
-      stream.on('data', (c: Buffer) => { if (!stream.sizeExceeded) chunks.push(c); });
-      stream.on('error', (err) => done(err));
+      let size = 0, asked = false, refused = false, gone = false;
+      let lease: Lease | null = null;
+      const drop = () => { chunks.length = 0; lease?.release(); };
+      stream.on('data', (c: Buffer) => {
+        if (stream.sizeExceeded || refused) return;
+        chunks.push(c);
+        size += c.length;
+        if (asked || size <= SMALL_MESSAGE) return;
+        // A large one. Postfix has all of it on disk and can wait. Its size is not known yet, so take room for the largest.
+        asked = true;
+        stream.pause();
+        void mailMemory.take(config.maxMessageBytes, MAX_WAIT_MS).then((got) => {
+          lease = got;
+          refused = !got;
+          if (gone || refused) drop();
+          stream.resume();
+        });
+      });
+      stream.on('error', (err) => { gone = true; drop(); done(err); });
       stream.on('end', () => {
-        if (stream.sizeExceeded) return done(smtpError(552, '5.3.4 The message is too large'));
-        receive(Buffer.concat(chunks)).then((text) => done(null, text), (err: Error & { responseCode?: number }) => {
+        if (stream.sizeExceeded) { drop(); return done(smtpError(552, '5.3.4 The message is too large')); }
+        if (refused) {
+          log.warn({ size }, 'no memory for a large message in time; the sender will try again');
+          return done(smtpError(451, '4.3.1 Busy with other large messages, try again later'));
+        }
+        lease?.shrink(size);
+        const original = Buffer.concat(chunks);
+        chunks.length = 0;
+        receive(original).finally(drop).then((text) => done(null, text), (err: Error & { responseCode?: number }) => {
           if (!err.responseCode) log.error({ err }, 'could not store a message');
           done(err.responseCode ? err : smtpError(451, '4.3.0 Temporary failure, try again later'));
         });
@@ -71,9 +102,17 @@ export function createFilterServer(dkim: Dkim, resolver?: Resolver): SMTPServer 
         }
         const own = (await rows(pool, 'SELECT name FROM domains')).map((d) => d.name as string);
         const spam = scoreMail(mail, auth, own);
-        const outcomes = await tx((c) => acceptIncoming(c, s, [...recipients.values()], { mail, raw, auth, spam, envFrom, clientIp }));
+        const outcomes = await tx(async (c) => {
+          const all = await acceptIncoming(c, s, [...recipients.values()], { mail, raw, auth, spam, envFrom, clientIp });
+          // Thrown in the transaction, so nothing of the message stays here. One recipient who knows the sender is enough to take it.
+          if (all.every((o) => o.stranger) && tooManyStrangers(clientIp, envFrom, all.length, s)) {
+            count(pool, 'rate_limited');
+            throw smtpError(450, TOO_MUCH);
+          }
+          return all;
+        });
         for (const o of outcomes) {
-          log.info({ ...o, to: o.address, address: undefined, from: mail.fromAddr, ip: clientIp, score: spam.score, spf: auth.spf, dkim: auth.dkim, dmarc: auth.dmarc, arc: auth.arc }, 'mail received');
+          log.info({ ...o, to: o.address, address: undefined, stranger: undefined, from: mail.fromAddr, ip: clientIp, score: spam.score, spf: auth.spf, dkim: auth.dkim, dmarc: auth.dmarc, arc: auth.arc }, 'mail received');
         }
         // One answer has to do for all recipients. Refuse only if nobody gets the message; the portal shows the rest.
         if (outcomes.every((o) => o.outcome === 'block')) throw smtpError(550, '5.7.1 The recipient does not accept this message');

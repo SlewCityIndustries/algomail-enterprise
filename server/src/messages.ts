@@ -116,7 +116,12 @@ export async function insertMessage(q: Queryable, to: Recipient, m: NewMessage):
 export const storeContent = async (q: Queryable, raw: Buffer, authHeaders = ''): Promise<string> =>
   (await one(q, 'INSERT INTO contents (raw, auth_headers) VALUES ($1,$2) RETURNING id', [raw, authHeaders]))!.id;
 
-export interface Outcome { address: string; id: string | null; outcome: 'relay' | 'hold' | 'block' | 'duplicate'; detail: string }
+/** Accepted from anybody, so it says nothing about who the sender is. */
+const OPEN_TO_ALL: ReleaseReason[] = ['role-address', 'unprotected'];
+export interface Outcome {
+  address: string; id: string | null; outcome: 'relay' | 'hold' | 'block' | 'duplicate'; detail: string;
+  stranger: boolean;   // no list entry or earlier mail speaks for the sender, so the hourly limits apply
+}
 /**
  * Takes a message for all its recipients in one transaction: either everything is stored when the sender gets its
  * 250, or nothing is and the sender keeps the message and tries again.
@@ -128,10 +133,10 @@ export async function acceptIncoming(q: Queryable, s: Settings, recipients: Reci
   let content: string | null = null;
   const outcomes: Outcome[] = [];
   for (const to of recipients) {
-    await count(q, 'received');
+    count(q, 'received');
     const again = await one(q,
       `SELECT id FROM messages WHERE fingerprint = $1 AND rcpt_addr = $2 AND status <> 'blocked' AND received_at > now() - interval '7 days' LIMIT 1`, [mark, to.address]);
-    if (again) { outcomes.push({ address: to.address, id: again.id, outcome: 'duplicate', detail: 'Already here' }); continue; }
+    if (again) { outcomes.push({ address: to.address, id: again.id, outcome: 'duplicate', detail: 'Already here', stranger: false }); continue; }
     if (to.domain.recipient_check !== 'any') await ensureMailbox(q, to);
 
     let d = await decide(q, s, to, m);
@@ -148,12 +153,12 @@ export async function acceptIncoming(q: Queryable, s: Settings, recipients: Reci
       spam: m.spam, auth: m.auth, fingerprint: mark, ...(d.action === 'hold' ? { postage: d.postage, challenge: d.challenge ?? 'sent' } : {}),
     });
     if (d.action === 'relay') await releaseMessage(q, id, d.reason);
-    else await count(q, blocked ? 'blocked' : 'held');
+    else count(q, blocked ? 'blocked' : 'held');
     if (d.action === 'hold' && !d.challenge) {
       await q.query(`INSERT INTO outbox (message_id, kind, rcpt) VALUES ($1, 'challenge', $2)`, [id, m.mail.fromAddr]);
-      await count(q, 'challenges');
+      count(q, 'challenges');
     }
-    outcomes.push({ address: to.address, id, outcome: d.action, detail: d.detail });
+    outcomes.push({ address: to.address, id, outcome: d.action, detail: d.detail, stranger: d.action !== 'relay' || OPEN_TO_ALL.includes(d.reason) });
   }
   return outcomes;
 }
@@ -170,7 +175,7 @@ export async function releaseMessage(q: Queryable, id: string, reason: ReleaseRe
      RETURNING id, domain_id, mailbox_id, rcpt_addr, from_addr, auth_ok, source`, [id, reason]);
   if (!m) return false;
   await q.query(`INSERT INTO outbox (message_id, kind, rcpt) VALUES ($1, 'relay', $2) ON CONFLICT DO NOTHING`, [m.id, m.rcpt_addr]);
-  await count(q, `released_${reason}`);
+  count(q, `released_${reason}`);
   if (reason === 'paid' && m.source === 'smtp' && m.auth_ok && m.from_addr
     && await one(q, 'SELECT 1 FROM domains WHERE id = $1 AND allow_after_payment', [m.domain_id])) {
     await addCorrespondents(q, m.domain_id, m.mailbox_id, [m.from_addr], 'paid');

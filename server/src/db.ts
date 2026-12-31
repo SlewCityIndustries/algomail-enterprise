@@ -24,13 +24,17 @@ export async function tx<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const counted: string[] = [];
+    uncommitted.set(client, counted);
     const result = await fn(client);
     await client.query('COMMIT');
+    for (const key of counted) add(key);
     return result;
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;
   } finally {
+    uncommitted.delete(client);
     client.release();
   }
 }
@@ -62,9 +66,42 @@ export async function waitForDb(): Promise<void> {
   }
 }
 
-export async function count(q: Queryable, key: string): Promise<void> {
-  await q.query(
-    'INSERT INTO counters (key, n) VALUES ($1, 1) ON CONFLICT (day, key) DO UPDATE SET n = counters.n + 1', [key]);
+/**
+ * Statistics. Every message counts, so writing them in the message's own transaction would make all messages, on all
+ * gateways, wait in line for the same row. They are added up here and written once a second instead; a crash loses
+ * that second of statistics, never mail. What is counted in a transaction counts only if it commits.
+ */
+const uncommitted = new WeakMap<object, string[]>();
+let counts = new Map<string, number>();
+let countTimer: NodeJS.Timeout | undefined;
+export function count(q: Queryable, key: string): void {
+  const inTransaction = uncommitted.get(q);
+  if (inTransaction) inTransaction.push(key); else add(key);
+}
+function add(key: string, n = 1): void {
+  counts.set(key, (counts.get(key) ?? 0) + n);
+  countTimer ??= setTimeout(() => { flushCounts().catch((err) => log.error({ err }, 'could not write the statistics')); }, 1000).unref();
+}
+export async function flushCounts(): Promise<void> {
+  clearTimeout(countTimer);
+  countTimer = undefined;
+  if (!counts.size) return;
+  // Always in the same order, so that two processes cannot block each other.
+  const batch = [...counts].sort(([a], [b]) => (a < b ? -1 : 1));
+  counts = new Map();
+  try {
+    await pool.query(
+      `INSERT INTO counters (key, n) SELECT * FROM unnest($1::text[], $2::bigint[])
+       ON CONFLICT (day, key) DO UPDATE SET n = counters.n + excluded.n`, [batch.map(([key]) => key), batch.map(([, n]) => n)]);
+  } catch (err) {
+    for (const [key, n] of batch) add(key, n);
+    throw err;
+  }
+}
+/** For a clean exit. */
+export async function closeDb(): Promise<void> {
+  await flushCounts().catch((err) => log.error({ err }, 'could not write the statistics'));
+  await pool.end();
 }
 
 export async function audit(

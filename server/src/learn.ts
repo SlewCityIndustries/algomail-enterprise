@@ -49,7 +49,7 @@ export async function learnRecipients(author: Recipient, to: string[], messageId
     if (!outside.length) return 0;
     const mailbox = author.domain.learn_scope === 'user' ? (await ensureMailbox(c, author)).id : null;
     await addSentRef(c, messageId);
-    await count(c, 'learned_mail');
+    count(c, 'learned_mail');
     return addCorrespondents(c, author.domain.id, mailbox, outside, 'sent');
   });
 }

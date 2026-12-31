@@ -4,7 +4,7 @@
 import { createPublicKey } from 'node:crypto';
 import { hostname } from 'node:os';
 import { config, loadDkimKey } from './config.js';
-import { migrate, pool, waitForDb } from './db.js';
+import { closeDb, migrate, pool, waitForDb } from './db.js';
 import { beat } from './jobs.js';
 import { log } from './log.js';
 import { createPolicyServer } from './policy.js';
@@ -32,7 +32,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => {
     clearInterval(timer);
     policy.close();
-    filter.close(() => void pool.end().then(() => process.exit(0)));
+    filter.close(() => void closeDb().then(() => process.exit(0)));
     setTimeout(() => process.exit(0), 10_000).unref();
   });
 }

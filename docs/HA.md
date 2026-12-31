@@ -38,6 +38,8 @@ Install the same version on each server with the **same** `secrets/` folder, the
 - Certificates: only one server can answer Let's Encrypt's check for a shared name. Get the certificate elsewhere and distribute
   it (`CERT_SOURCE`, `CERT_FILE`, `KEY_FILE`), or use DNS validation.
 - Rate limits are counted per server.
+- Statistics are added up in each process and written once a second, so messages on different servers do not wait for each other.
+  A crash loses the last second of statistics, never mail.
 
 More relay throughput on one server: `sudo docker compose up -d --scale worker=3`.
 

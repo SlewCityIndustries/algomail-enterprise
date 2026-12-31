@@ -2,7 +2,7 @@
 // Licensed under the MIT License. See LICENSE file in the project root.
 
 import { parseArgs } from 'node:util';
-import { audit, migrate, one, pool, tx, waitForDb } from './db.js';
+import { audit, closeDb, migrate, one, pool, tx, waitForDb } from './db.js';
 import { inviteAdmin, putAdmin } from './accounts.js';
 import { parseAddress, parseDomain, HOST } from './address.js';
 import { gatewayRecords, domainSetup } from './setup.js';
@@ -52,4 +52,4 @@ if (command === 'create-admin') {
   const s = await domainSetup(d);
   console.log(`MX record, when everything else is ready:\n  ${s.mx}\n\nAddress for copies of outgoing mail (keep it secret):\n  ${s.learnAddress}\n${s.scripts ? `\nMicrosoft 365, in PowerShell (remove -WhatIf to apply):\n  Before the MX change:     ${s.scripts.prepare}\n  A day after the MX change: ${s.scripts.lock}\n` : ''}`);
 } else fail(USAGE);
-await pool.end();
+await closeDb();

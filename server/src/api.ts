@@ -3,7 +3,7 @@
 
 import { buildApp } from './http/app.js';
 import { config } from './config.js';
-import { migrate, pool, waitForDb } from './db.js';
+import { closeDb, migrate, waitForDb } from './db.js';
 import { createMetricsServer } from './metrics.js';
 
 await waitForDb();
@@ -12,5 +12,5 @@ const app = await buildApp();
 await app.listen({ port: config.httpPort, host: '0.0.0.0' });
 const metrics = createMetricsServer().listen(config.metricsPort, '0.0.0.0');
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-  process.once(signal, () => { metrics.close(); void app.close().then(() => pool.end()).then(() => process.exit(0)); });
+  process.once(signal, () => { metrics.close(); void app.close().then(closeDb).then(() => process.exit(0)); });
 }

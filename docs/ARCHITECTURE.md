@@ -14,9 +14,10 @@
 ## The life of a message
 
 1. Postfix gets `RCPT TO` and asks the policy service: protected domain? existing mailbox (asked of your backend, and
-   cached)? within the rate limits? If the gateway process is down, the answer is `451`, and the sending server keeps the mail.
+   cached)? not a server that is guessing addresses? If the gateway process is down, the answer is `451`, and the sending server keeps the mail.
 2. Postfix takes the message and passes it on (`smtpd_proxy_filter`). The gateway checks SPF, DKIM, DMARC and ARC,
-   computes a spam score, and decides for each recipient separately.
+   computes a spam score, and decides for each recipient separately. Large messages take turns (`memory.ts`), and too much mail
+   from strangers is answered with `450`. Mail turned away for either reason is not stored.
 3. The content, one record per recipient and the jobs that follow are written **in one database transaction**. Only then
    is the answer `250`. If every recipient refuses, the answer is `550`, so the sender's server tells its user and the
    gateway never has to send a bounce to a possibly forged address. If one accepts and another refuses, the refusal is

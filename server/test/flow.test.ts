@@ -12,7 +12,9 @@ import { chain, company, fac, hooks, listen, mailServer, NET, ours, payer, putOn
 import { config } from '../src/config.js';
 import { inviteAdmin, putAdmin } from '../src/accounts.js';
 import { bounceAddress, signId, totpCode } from '../src/crypto.js';
-import { migrate, one, pool, rows } from '../src/db.js';
+import { connect } from 'node:net';
+import { count, flushCounts, migrate, one, pool, rows, tx } from '../src/db.js';
+import { mailMemory } from '../src/memory.js';
 import { buildApp } from '../src/http/app.js';
 import { alert, alone, sendDigests } from '../src/jobs.js';
 import { putEntry, type NewEntry } from '../src/lists.js';
@@ -311,7 +313,8 @@ test('monitor mode adds no refusals of its own: no limits, no strict checks, no 
   assert.match(await ask('nobody2@corp.test'), /^550 5\.1\.1/, 'only what the backend itself refuses');
   await set({ mode: 'enforce' });
   assert.equal(await ask('bob@corp.test'), 'strict_checks', 'mail while monitoring did not use up the limit');
-  assert.match(await ask('bob@corp.test'), /^450/);
+  assert.match(await ask('nobody2@corp.test'), /^550/);
+  assert.match(await ask('bob@corp.test'), /^450/, 'a server that guesses addresses is slowed down');
   await saveSettings(pool, s);
 
   const { zone } = await import('./world.js');
@@ -324,6 +327,61 @@ test('monitor mode adds no refusals of its own: no limits, no strict checks, no 
   assert.match(await send(), /^250/);
   assert.equal((await last())!.from_addr, 'a@flaky.test', 'and the sender is collected');
   await new Promise<void>((ok) => { broken.close(() => ok()); });
+});
+test('hourly limits are for strangers: known senders on the same server are never delayed', async () => {
+  const s = await getSettings(pool);
+  const stored = async () => (await one(pool, 'SELECT (SELECT count(*) FROM messages)::int AS messages, (SELECT count(*) FROM contents)::int AS contents'))!;
+  await saveSettings(pool, { ...s, smtpPerIpPerHour: 100000, smtpPerSenderPerHour: 2 });
+  const from = (name: string) => ({ from: `${name}@stranger.test`, env: 'shared@stranger.test' });
+  try {
+    for (let i = 0; i < 2; i++) assert.match((await mail(from('new'))).answer, /^250 .*Held/);
+    const before = await stored();
+    assert.match((await mail(from('new'))).answer, /^450 4\.7\.1/);
+    assert.deepEqual(await stored(), before, 'nothing of the delayed mail is kept');
+
+    await entry({ action: 'allow', pattern: 'partner@stranger.test' });
+    for (let i = 0; i < 5; i++) assert.match((await mail(from('partner'))).answer, /^250 .*Accepted/);
+    assert.match((await mail({ ...from('partner'), sign: false })).answer, /^450/, 'a forged sender is a stranger');
+    await entry({ action: 'allow', pattern: 'new@stranger.test', mailboxId: await box('carol'), domainId: corp });
+    assert.match((await mail({ ...from('new'), to: ['bob@corp.test', 'carol@corp.test'] })).answer, /^250/, 'one recipient who knows the sender is enough');
+  } finally { await saveSettings(pool, s); }
+});
+test('statistics count only what was committed, and do not make messages wait for each other', async () => {
+  const n = async () => { await flushCounts(); return Number((await one(pool, `SELECT sum(n) AS n FROM counters WHERE key = 'test'`))!.n ?? 0); };
+  await assert.rejects(tx(async (c) => { count(c, 'test'); throw new Error('no'); }));
+  assert.equal(await n(), 0);
+  let finish!: () => void;
+  const open = tx(async (c) => { count(c, 'test'); await new Promise<void>((ok) => { finish = ok; }); });
+  await tx(async (c) => { await c.query(`SET LOCAL lock_timeout = '500ms'`); count(c, 'test'); count(c, 'test'); });
+  assert.equal(await n(), 2);
+  finish(); await open;
+  assert.equal(await n(), 3);
+});
+test('large mail takes turns, and a lost connection gives its memory back', async () => {
+  await entry({ action: 'allow', pattern: 'alice@stranger.test' });
+  const body = `${'x'.repeat(76)}\r\n`.repeat(40_000);   // 3 MB
+  const sent = await Promise.all(Array.from({ length: 8 }, async (_, i) => (await deliver(await compose({ body, id: `large${i}` }), 'alice@stranger.test', 'bob@corp.test'))));
+  assert.ok(sent.every((a) => a.startsWith('250')), sent.join());
+  assert.equal(mailMemory.inUse, 0);
+  await drain();
+  assert.equal(backend.got.filter((g) => g.raw.length > 3_000_000).length, 8);
+  assert.equal(mailMemory.inUse, 0);
+
+  const port = (filter.server.address() as AddressInfo).port;
+  await Promise.all(Array.from({ length: 6 }, () => new Promise<void>((ok) => {   // more than fit at once, so some are cut off while they wait
+    const socket = connect(port, '127.0.0.1');
+    socket.on('error', () => {}); socket.on('close', () => ok());
+    let step = 0;
+    socket.on('data', () => {
+      const line = ['EHLO x', 'MAIL FROM:<a@stranger.test>', 'RCPT TO:<bob@corp.test>', 'DATA'][step++];
+      if (line) return void socket.write(`${line}\r\n`);
+      socket.write(`Subject: cut\r\n\r\n${body}`);
+      setTimeout(() => socket.destroy(), 300);
+    });
+  })));
+  for (let i = 0; i < 100 && mailMemory.inUse; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(mailMemory.inUse, 0);
+  assert.match(await deliver(await compose({ body }), 'alice@stranger.test', 'bob@corp.test'), /^250/);
 });
 test('sender domains: who wrote in monitor mode, and allowing them before enforcing', async () => {
   await pool.query('DELETE FROM messages');

@@ -12,6 +12,7 @@ import { messageIdFromNote, sameNetwork } from '../src/algorand.js';
 import { formatAtomic, offers, toScaled } from '../src/pricing.js';
 import { settingsSchema } from '../src/settings.js';
 import { scoreMail } from '../src/spam.js';
+import { ByteBudget } from '../src/memory.js';
 import { HourlyLimit } from '../src/policy.js';
 
 test('amounts are exact and round up', () => {
@@ -96,6 +97,23 @@ test('hourly limit resets with the window', () => {
   const l = new HourlyLimit();
   assert.deepEqual([1, 2, 3].map(() => l.over('k', 2, 0)), [false, false, true]);
   assert.equal(l.over('k', 2, 3600_000), false);
+  assert.equal(l.over('k', 2, 3600_000, 50), false, 'more than the whole limit at once still passes, or it never could');
+  assert.equal(l.over('k', 2, 3600_000), true);
+});
+test('memory for large mail: in order, never above the budget, and nothing is lost when somebody gives up', async () => {
+  const b = new ByteBudget(100);
+  const first = (await b.take(60, 1000))!;
+  const order: string[] = [];
+  const big = b.take(80, 30).then((l) => { order.push('big'); return l; });
+  const small = b.take(30, 1000).then((l) => { order.push('small'); return l!; });
+  assert.equal(b.inUse, 60, 'the small one does not overtake');
+  assert.equal(await big, null, 'waited too long');
+  const second = await small;
+  assert.deepEqual(order, ['big', 'small']); assert.equal(b.inUse, 90);
+  first.shrink(10); first.shrink(50); assert.equal(b.inUse, 40, 'a share never grows again');
+  first.release(); first.release(); second.release(); assert.equal(b.inUse, 0);
+  (await b.take(5000, 1000))!.release();
+  assert.equal(b.inUse, 0, 'a message larger than the budget goes alone');
 });
 test('forged verdicts are removed and the rest of the message stays byte for byte', () => {
   const kept = 'Subject: a\r\n b\r\nAuthentication-Results: other.test; spf=pass\r\nDKIM-Signature: v=1;\r\n\tb=x\r\n\r\nBody \xe9\r\n';

@@ -10,6 +10,7 @@ import { findRecipient, type Domain } from './domains.js';
 import { buildRelay, CHALLENGE_HEADER, compose, signDkim, type Dkim } from './mime.js';
 import { adminInviteMail, bounceMail, challengeMail, digestMail, loginMail, type Mail } from './templates.js';
 import { quotesFor } from './payments.js';
+import { mailMemory, SMALL_MESSAGE } from './memory.js';
 import { getSettings } from './settings.js';
 import { log } from './log.js';
 
@@ -27,7 +28,7 @@ const toPostfix = () => (postfix ??= createTransport({
 const BACKOFF = [1, 2, 5, 10, 15, 30, 60];
 const GIVE_UP_HOURS = { relay: 120, login: 1, challenge: 48, bounce: 48, digest: 12, admin_invite: 48 } as Record<string, number>;
 
-type Job = Row & { id: string; kind: string; rcpt: string; message_id: string | null };
+type Job = Row & { id: string; kind: string; rcpt: string; message_id: string | null; size: number };
 interface Parcel { raw: Buffer; envFrom: string }
 
 async function build(job: Job, dkim: Dkim): Promise<Parcel | null> {
@@ -75,6 +76,15 @@ async function send(job: Job, p: Parcel): Promise<string> {
 }
 
 async function run(job: Job, dkim: Dkim): Promise<void> {
+  const large = job.kind === 'relay' && job.size > SMALL_MESSAGE;
+  const lease = large ? await mailMemory.take(job.size, 5 * 60_000) : null;
+  if (large && !lease) {   // others are slow today; not this message's fault, so not an attempt
+    await pool.query(`UPDATE outbox SET attempts = attempts - 1, next_attempt_at = now() WHERE id = $1`, [job.id]);
+    return;
+  }
+  try { await handOver(job, dkim); } finally { lease?.release(); }
+}
+async function handOver(job: Job, dkim: Dkim): Promise<void> {
   try {
     const parcel = await build(job, dkim);
     if (!parcel) {
@@ -83,7 +93,7 @@ async function run(job: Job, dkim: Dkim): Promise<void> {
     }
     const response = await send(job, parcel);
     await pool.query(`UPDATE outbox SET status = 'sent', sent_at = now(), last_error = NULL, response = $2, data = data - 'link' WHERE id = $1`, [job.id, response.slice(0, 500)]);
-    if (job.kind === 'relay') await count(pool, 'relayed');
+    if (job.kind === 'relay') count(pool, 'relayed');
     log.info({ job: job.id, kind: job.kind, message: job.message_id, response }, 'handed over');
   } catch (err) {
     const e = err as Error & { responseCode?: number };
@@ -101,7 +111,7 @@ async function run(job: Job, dkim: Dkim): Promise<void> {
 /** The backend refused for good. The message stays here for the administrator; a verified sender is told. */
 async function relayFailed(job: Job, reason: string): Promise<void> {
   await audit(pool, 'system', 'relay.failed', job.message_id ?? '', { rcpt: job.rcpt, reason });
-  await count(pool, 'relay_failed');
+  count(pool, 'relay_failed');
   const m = await one(pool, `SELECT env_from, auth_ok, from_addr, source FROM messages WHERE id = $1`, [job.message_id]);
   const to = m?.source === 'x402' ? m.from_addr : m?.auth_ok ? m.env_from : '';
   if (to) await pool.query(`INSERT INTO outbox (message_id, kind, rcpt, data) VALUES ($1,'bounce',$2,$3) ON CONFLICT DO NOTHING`, [job.message_id, to, JSON.stringify({ reason })]);
@@ -116,7 +126,7 @@ export async function runOutbox(dkim: Dkim, max = 20): Promise<number> {
   const jobs = await rows<Job>(pool,
     `UPDATE outbox SET attempts = attempts + 1, next_attempt_at = now() + interval '15 minutes' WHERE id IN (
        SELECT id FROM outbox WHERE status = 'queued' AND next_attempt_at <= now() ORDER BY next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED)
-     RETURNING *`, [max]);
+     RETURNING *, COALESCE((SELECT size FROM messages m WHERE m.id = outbox.message_id), 0) AS size`, [max]);
   await Promise.all(jobs.map((job) => run(job, dkim)));
   return jobs.length;
 }
