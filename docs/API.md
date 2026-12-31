@@ -7,7 +7,7 @@ read. Errors are `{"error": "…", "message": "…"}` with a fitting status. Lis
 | Method and path (after `/api/admin`) | |
 |---|---|
 | `GET /overview` | Problems, counters per day, income |
-| `GET, POST /domains`; `GET, PATCH, DELETE /domains/:id` | `{"name", "backendHosts": […], "backendPort", "backendTls", "payToAlgorand", "postageUsdc", "postageAlgo", "mode", …}`; DELETE needs `{"confirm": "<name>"}` |
+| `GET, POST /domains`; `GET, PATCH, DELETE /domains/:id` | `{"name", "backendHosts": […], "backendPort", "backendTls", "payToAlgorand", "postageUsdc", "postageAlgo", "contactAddress", "mode", …}`; DELETE needs `{"confirm": "<name>"}` |
 | `POST /domains/:id/test` | `{"recipient"}`: talks to the backend now |
 | `GET /domains/:id/senders` | Who wrote to this domain, by sender domain: `messages`, `stopped` (held or refused, or would have been), `refused`, `verified`, `public`, `rule`. `show=open` (default: no rule yet), `stopped` or `all`. `of=gmail.com`: the single addresses there. Save a choice with `POST /lists/import` |
 | `GET, POST /mailboxes`; `PATCH, DELETE /mailboxes/:id` | POST: `{"addresses": […]}`. PATCH: `{"active", "digest", "postage": {"postageMode": "inherit"\|"custom"\|"off", "postageUsdc", "postageAlgo"}, "entraOid"}` |

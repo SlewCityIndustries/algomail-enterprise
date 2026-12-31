@@ -5,7 +5,7 @@ import { audit, count, one, rows, type Queryable } from './db.js';
 import { parseAddress, ROLE_ADDRESSES } from './address.js';
 import { sha256 } from './crypto.js';
 import { addCorrespondents, answersOurs, isCorrespondent } from './correspondents.js';
-import { ensureMailbox, postageFor, type Postage, type Recipient } from './domains.js';
+import { ensureMailbox, isContact, postageFor, type Postage, type Recipient } from './domains.js';
 import { checkLists, levelOf } from './lists.js';
 import { CHALLENGE_HEADER, headerFields, isAutomatic, isList, LOOP_HEADER, messageBody, type AuthResult, type ParsedMail } from './mime.js';
 import { config } from './config.js';
@@ -58,6 +58,8 @@ export async function decide(q: Queryable, s: Settings, to: Recipient, m: Incomi
   }
   if (spam.score >= s.spamBlockScore) return { action: 'block', detail: `Spam score ${spam.score}` };
   if (to.mailbox?.postage_mode === 'off') return { action: 'relay', reason: 'unprotected', detail: 'This address takes mail from everybody' };
+  // Our payment requests send people here. Nobody can be asked to pay for asking why they have to pay.
+  if (await isContact(q, to)) return { action: 'relay', reason: 'unprotected', detail: 'Contact address for senders who ask to be allowed' };
 
   // A challenge from another gateway that we cannot match to mail of ours: never ask for money for it, or two
   // gateways would each wait for the other to pay.

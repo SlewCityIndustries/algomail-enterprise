@@ -22,6 +22,16 @@ Only verified senders, and never mailing lists, robots, bounces, no-reply addres
 and 500 an hour in total (Settings). Otherwise the gateway would send mail to people whose address was forged. Such mail
 is still held, and the user finds it in the portal and the daily summary.
 
+## Senders who should not have to pay
+
+Under **Domains, your domain, Postage**, set a **contact** such as security@contoso.com. Each payment request then says: "If you believe you received
+this request in error, please contact security@contoso.com and request to be added to the whitelist." Mail to that address is never held
+for payment. It must be an existing mailbox at a protected domain; several domains can share one. Without a contact the sentence is left out.
+
+Whoever reads that mailbox decides, and an administrator adds the sender under **Lists**. That also delivers what the sender already has waiting.
+Block entries, the spam score and DMARC "reject" still apply to the contact address, because forged requests are what it would attract. Compare
+the sender's address with the held email before you allow it. Mail that was already held for the contact address when you set it stays held.
+
 ## Monitor mode
 
 A new domain starts in it, and stays in it until you choose **Start enforcing**. The gateway stands in front of your mail server and collects

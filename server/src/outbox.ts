@@ -44,7 +44,7 @@ async function build(job: Job, dkim: Dkim): Promise<Parcel | null> {
   if (job.kind === 'digest') return notice(digestMail(job.data));
 
   const m = await one(pool,
-    `SELECT m.*, d.hold_days, d.challenge_note, c.auth_headers ${job.kind === 'relay' ? ', c.raw' : ''}
+    `SELECT m.*, d.hold_days, d.challenge_note, d.contact_address, c.auth_headers ${job.kind === 'relay' ? ', c.raw' : ''}
        FROM messages m JOIN domains d ON d.id = m.domain_id LEFT JOIN contents c ON c.id = m.content_id WHERE m.id = $1`, [job.message_id]);
   if (!m) return null;
   if (job.kind === 'relay') {
@@ -58,8 +58,10 @@ async function build(job: Job, dkim: Dkim): Promise<Parcel | null> {
   if (m.status !== 'held') return null;   // paid or allowed before the challenge went out
   const quotes = await quotesFor(pool, await getSettings(pool), m.id);
   if (!quotes.length) return null;
+  // Its domain may have been removed or switched off since; then mail to it would be refused.
+  const contact = (await findRecipient(pool, m.contact_address))?.address ?? '';
   return notice(challengeMail({
-    rcptAddr: m.rcpt_addr, subject: m.subject, quotes, holdDays: m.hold_days, note: m.challenge_note, link: `${config.publicUrl}/pay/${signId('pay', m.id)}`,
+    rcptAddr: m.rcpt_addr, subject: m.subject, quotes, holdDays: m.hold_days, note: m.challenge_note, contact, link: `${config.publicUrl}/pay/${signId('pay', m.id)}`,
   }), { inReplyTo: m.header_msgid ?? undefined, headers: { 'Auto-Submitted': 'auto-replied', Precedence: 'bulk', [CHALLENGE_HEADER]: '1' } });
 }
 

@@ -392,6 +392,47 @@ test('postage per user: off lets strangers in, custom replaces the price', async
   const page = (await call('GET', `/api/public/pay/${signId('pay', m.id)}`)).body;
   assert.deepEqual(page.options.map((o: any) => [o.symbol, o.display]), [['USDC', '5']]);
 });
+test('the payment request names a contact, and mail to the contact is never held', async () => {
+  const patch = (contactAddress: string, id = corp) => call('PATCH', `/api/admin/domains/${id}`, { contactAddress }, admin);
+  const request = async () => { outside.got.length = 0; await mail({ to: 'bob@corp.test' }); await drain(); return outside.got[0]!.raw.replace(/=\r\n/g, ''); };
+  assert.doesNotMatch(await request(), /whitelist/, 'no contact, no sentence');
+  assert.equal(await verdict(undefined, { to: 'security@corp.test' }), 'held');
+
+  assert.equal((await patch('security@elsewhere.test')).status, 400);
+  assert.equal((await patch('not an address')).status, 400);
+  backend.rule.rcpt = (a) => (a.startsWith('security') ? '550 5.1.1 No such user' : null);
+  assert.equal((await patch('security@corp.test')).status, 400, 'a dead address must not be handed out');
+  assert.equal((await one(pool, 'SELECT contact_address FROM domains WHERE id = $1', [corp]))!.contact_address, '');
+  backend.rule.rcpt = undefined!;
+  assert.equal((await patch(' Security@corp.test ')).body.contact_address, 'security@corp.test');
+
+  const raw = await request();
+  assert.equal(raw.match(/If you believe you received this request in error, please contact /g)!.length, 2, 'in text and HTML');
+  assert.match(raw, /please contact security@corp\.test and request to be added to the whitelist\./);
+
+  await pool.query(`UPDATE mailboxes SET postage_mode = 'custom', postage_usdc = 5 WHERE local_part = 'security'`);
+  outside.got.length = backend.got.length = 0;
+  const { answer, m } = await mail({ to: 'security@corp.test', subject: 'Please add me' });
+  assert.match(answer, /^250 .*Accepted/); assert.equal(m.release_reason, 'unprotected');
+  await drain();
+  assert.equal(backend.got[0]!.to, 'security@corp.test'); assert.equal(outside.got.length, 0, 'and nobody is asked to pay');
+  assert.equal(await verdict(undefined, { to: 'security+ask@corp.test' }), 'unprotected');
+  assert.equal(await verdict(undefined, { to: 'security@sister.test' }), 'held', 'only that very address');
+
+  assert.equal(await verdict(undefined, { to: 'security@corp.test', headers: 'Content-Type: multipart/mixed; boundary=b\r\n', body: '--b\r\nContent-Type: application/octet-stream; name=a.exe\r\nContent-Disposition: attachment; filename=a.exe\r\n\r\nMZ\r\n--b--' }), 'blocked', 'spam is still refused');
+  await entry({ action: 'block', pattern: 'stranger.test' });
+  assert.equal(await verdict(undefined, { to: 'security@corp.test' }), 'blocked', 'so are blocked senders');
+  await pool.query('DELETE FROM list_entries');
+
+  assert.equal((await patch('security@corp.test', other)).status, 200, 'domains can share one');
+  await set({ contact_address: '' });
+  assert.equal(await verdict(undefined, { to: 'security@corp.test' }), 'unprotected');
+  await patch('security@sister.test'); await patch('', other);
+  await pool.query('UPDATE domains SET active = false WHERE id = $1', [other]);
+  assert.doesNotMatch(await request(), /whitelist/, 'the contact’s domain is off');
+  await pool.query('UPDATE domains SET active = true WHERE id = $1', [other]);
+  await patch('');
+});
 test('postmaster is always open, for the domains and the gateway itself', async () => {
   assert.equal(await verdict(undefined, { to: 'postmaster@corp.test' }), 'role-address');
   assert.match(await checkRecipient({ recipient: 'postmaster@gw.corp.test' }), /^550/);

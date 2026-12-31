@@ -43,7 +43,7 @@ What happens to a message, in this order:
 | It answers an email your company sent, or its sender is somebody you wrote to | Accepted |
 | Verified mail from the protected domain itself | Accepted |
 | It fails its own domain's DMARC policy "reject", or the spam score is too high | Refused |
-| The mailbox has its postage switched off | Accepted |
+| The mailbox has its postage switched off, or it is the contact address in your payment requests | Accepted |
 | Anything else | Held; a verified sender gets a payment link |
 
 "Allowed" always needs proof by SPF, DKIM, DMARC or a trusted ARC seal, so a forged sender does not profit from your

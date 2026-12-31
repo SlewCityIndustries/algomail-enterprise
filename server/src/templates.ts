@@ -23,8 +23,9 @@ ${button ? `<p style="margin:24px 0"><a href="${esc(button.url)}" style="display
 }
 const about = (subject: string) => (subject ? `"${subject}"` : 'without a subject');
 
-export function challengeMail(m: { rcptAddr: string; subject: string; quotes: Quote[]; holdDays: number; link: string; note: string }): Mail {
+export function challengeMail(m: { rcptAddr: string; subject: string; quotes: Quote[]; holdDays: number; link: string; note: string; contact: string }): Mail {
   const prices = m.quotes.map((q) => `${formatAtomic(q.amount, q.decimals)} ${q.symbol}`).join(' or ');
+  const mistake = (address: string) => `If you believe you received this request in error, please contact ${address} and request to be added to the whitelist.`;
   return {
     subject: `Your email to ${m.rcptAddr} is waiting`,
     text: `Your email ${about(m.subject)} to ${m.rcptAddr} has arrived, but it has not been delivered yet.
@@ -35,7 +36,7 @@ Pay and deliver your email:
 ${m.link}
 
 Delivery is automatic once the payment confirms, usually within seconds. You do not need to send the email again. Unpaid mail is deleted after ${m.holdDays} days.
-
+${m.contact ? `\n${mistake(m.contact)}\n` : ''}
 If you did not write to ${m.rcptAddr}, ignore this message.
 `,
     html: page('Your email is waiting', [
@@ -43,6 +44,7 @@ If you did not write to ${m.rcptAddr}, ignore this message.
       `${esc(m.rcptAddr)} asks new senders for a small payment to keep spam out: <strong>${esc(prices)}</strong>, paid on Algorand, plus a 0.1 ALGO service fee.`,
       ...(m.note ? [esc(m.note).replace(/\n/g, '<br>')] : []),
       'Delivery is automatic once the payment confirms, usually within seconds. You do not need to send the email again.',
+      ...(m.contact ? [mistake(`<a href="mailto:${esc(encodeURI(m.contact))}" style="color:#1d3fbb">${esc(m.contact)}</a>`)] : []),
     ], { label: 'Pay and deliver my email', url: m.link },
     `Unpaid mail is deleted after ${m.holdDays} days. If you did not write to ${esc(m.rcptAddr)}, ignore this message.`),
   };

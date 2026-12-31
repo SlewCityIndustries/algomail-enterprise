@@ -8,10 +8,10 @@ import { actor, HttpError, must, requireAdmin, uuidParam } from './app.js';
 import { inviteAdmin, putAdmin } from '../accounts.js';
 import { HOST, parseAddress, parseDomain } from '../address.js';
 import { checkReceiver } from '../algorand.js';
-import { probe } from '../backend.js';
+import { probe, recipientExists } from '../backend.js';
 import { addCorrespondents } from '../correspondents.js';
 import { encrypt, randomToken, sha256 } from '../crypto.js';
-import { audit, one, pool, rows, tx } from '../db.js';
+import { audit, one, pool, rows, tx, type Queryable } from '../db.js';
 import { ensureMailbox, findRecipient, type Domain } from '../domains.js';
 import { findProblems } from '../jobs.js';
 import { checkLists, levelOf, parsePattern, putEntry } from '../lists.js';
@@ -33,7 +33,9 @@ const domainBody = z.object({
   backendPassword: z.string().max(500).optional(),     // left out: keep the old one
   recipientCheck: z.enum(['probe', 'list', 'any']),
   payToAlgorand: algorandAddress, postageUsdc: optionalAmount, postageAlgo: optionalAmount,
-  challengeEnabled: z.boolean(), challengeNote: z.string().trim().max(1000), holdDays: z.number().int().min(1).max(90),
+  challengeEnabled: z.boolean(), challengeNote: z.string().trim().max(1000),
+  contactAddress: z.string().trim().max(254).refine((a) => a === '' || parseAddress(a) !== null, 'is not an email address').transform((a) => parseAddress(a)?.address ?? ''),
+  holdDays: z.number().int().min(1).max(90),
   learnScope: z.enum(['domain', 'user']), allowAfterPayment: z.boolean(),
   usersCanRelease: z.boolean(), usersCanSetPostage: z.boolean(), digestEnabled: z.boolean(),
 }).partial();
@@ -72,6 +74,14 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const domain = async (req: FastifyRequest) => must(await one(pool, 'SELECT * FROM domains WHERE id = $1', [uuidParam(req)])) as unknown as Domain;
     const write = (b: z.infer<typeof domainBody>) => Object.entries(b).filter(([, v]) => v !== undefined)
       .map(([k, v]) => [COLUMN[k]!, k === 'backendPassword' ? encrypt(v as string) : v] as const);
+    /** Strangers are sent to this address, so it must work. Runs after the change, inside its transaction, and sees the new backend. */
+    const checkContact = async (q: Queryable, address: string) => {
+      if (!address) return;
+      const to = await findRecipient(q, address);
+      if (!to) throw new HttpError(400, 'The contact address must be at a protected domain');
+      await q.query('DELETE FROM recipient_checks WHERE address = $1 AND NOT found', [address]);   // it may have been created just now
+      if (await recipientExists(q, to) === 'no') throw new HttpError(400, `There is no mailbox ${address}. Create it first`);
+    };
     r.get('/api/admin/domains', async () => ({
       items: (await rows(pool, `SELECT d.*, (SELECT count(*) FROM mailboxes m WHERE m.domain_id = d.id)::int AS mailboxes,
         (SELECT count(*) FROM messages m WHERE m.domain_id = d.id AND m.status = 'held')::int AS held FROM domains d ORDER BY name`)).map(show),
@@ -79,7 +89,11 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     r.post('/api/admin/domains', async (req) => {
       const name = must(parseDomain(z.object({ name: z.string().max(253) }).parse(req.body).name), 'Enter a domain name such as example.com');
       const fields = [['name', name] as const, ...write(domainBody.required({ backendHosts: true }).parse(req.body))];
-      const d = await one(pool, `INSERT INTO domains (${fields.map(([k]) => k).join(', ')}) VALUES (${fields.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING *`, fields.map(([, v]) => v));
+      const d = await tx(async (c) => {
+        const added = await one(c, `INSERT INTO domains (${fields.map(([k]) => k).join(', ')}) VALUES (${fields.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING *`, fields.map(([, v]) => v));
+        await checkContact(c, added!.contact_address);
+        return added;
+      });
       await note(req, 'domain.added', name);
       return show(d!);
     });
@@ -93,7 +107,11 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const old = await domain(req);
       const fields = write(domainBody.parse(req.body));
       if (!fields.length) return show(old);
-      const d = await one(pool, `UPDATE domains SET ${fields.map(([k], i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1 RETURNING *`, [old.id, ...fields.map(([, v]) => v)]);
+      const d = await tx(async (c) => {
+        const changed = await one(c, `UPDATE domains SET ${fields.map(([k], i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1 RETURNING *`, [old.id, ...fields.map(([, v]) => v)]);
+        if (changed!.contact_address !== old.contact_address) await checkContact(c, changed!.contact_address);
+        return changed;
+      });
       await note(req, 'domain.changed', old.name, Object.fromEntries(fields.map(([k, v]) => [k, k === 'backend_password' ? '(changed)' : v])));
       // A new backend deserves an immediate try, not the next step of the old one's waiting time.
       if (fields.some(([k]) => k.startsWith('backend_'))) {

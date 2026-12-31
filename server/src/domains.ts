@@ -8,7 +8,7 @@ export interface Domain {
   id: string; name: string; active: boolean; mode: 'monitor' | 'enforce';
   backend_hosts: string[]; backend_port: number; backend_tls: 'verify' | 'require' | 'opportunistic'; backend_user: string; backend_password: string;
   recipient_check: 'probe' | 'list' | 'any'; pay_to_algorand: string; postage_usdc: string | null; postage_algo: string | null;
-  challenge_enabled: boolean; challenge_note: string; hold_days: number; learn_scope: 'domain' | 'user'; allow_after_payment: boolean;
+  challenge_enabled: boolean; challenge_note: string; contact_address: string; hold_days: number; learn_scope: 'domain' | 'user'; allow_after_payment: boolean;
   users_can_release: boolean; users_can_set_postage: boolean; digest_enabled: boolean;
 }
 export interface Mailbox {
@@ -36,6 +36,10 @@ export async function findRecipient(q: Queryable, address: string): Promise<Reci
     [domain.id, [a.local, base], a.local]) as unknown as Mailbox | undefined;
   return { address: a.address, base: mailbox?.local_part ?? base, domain, mailbox: mailbox ?? null };
 }
+
+/** Whether a protected domain names this address in its payment requests, for senders who ask to be allowed. */
+export const isContact = async (q: Queryable, r: Recipient): Promise<boolean> =>
+  !!await one(q, 'SELECT 1 FROM domains WHERE active AND contact_address = ANY($1)', [[r.address, `${r.base}@${r.domain.name}`]]);
 
 /** Creates the mailbox row for a confirmed address, and hands it the messages that arrived before the row existed. */
 export async function ensureMailbox(q: Queryable, r: Recipient, source: 'manual' | 'import' | 'discovered' = 'discovered'): Promise<Mailbox> {

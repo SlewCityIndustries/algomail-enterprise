@@ -107,7 +107,7 @@ function DomainForm({ d, reload, edit }: { d: any; reload: () => void; edit: boo
       active: f.has('active'), backendHosts: hosts(f.get('hosts')), backendPort: Number(text('port')), backendTls: text('tls'), backendUser: text('backendUser'),
       ...(password || !text('backendUser') ? { backendPassword: password } : {}),
       recipientCheck: text('recipientCheck'), payToAlgorand: text('payTo').trim(), postageUsdc: text('usdc'), postageAlgo: text('algo'), holdDays: Number(text('holdDays')),
-      challengeEnabled: f.has('challenge'), challengeNote: text('note'), learnScope: text('learnScope'), allowAfterPayment: f.has('allowAfterPayment'),
+      challengeEnabled: f.has('challenge'), challengeNote: text('note'), contactAddress: text('contact'), learnScope: text('learnScope'), allowAfterPayment: f.has('allowAfterPayment'),
       usersCanRelease: f.has('usersCanRelease'), usersCanSetPostage: f.has('usersCanSetPostage'), digestEnabled: f.has('digest'),
     }, 'PATCH'), 'Saved.').then((ok) => ok && reload());
   };
@@ -119,6 +119,8 @@ function DomainForm({ d, reload, edit }: { d: any; reload: () => void; edit: boo
       <Input label="Days to hold unpaid mail" name="holdDays" type="number" min={1} max={90} defaultValue={d.hold_days} />
       <Check name="challenge" defaultChecked={d.challenge_enabled} label="Mail a payment link to verified unknown senders" />
       <TextArea label="A sentence of yours in that email" name="note" rows={2} maxLength={1000} defaultValue={d.challenge_note} placeholder="Optional" />
+      <Input label="Contact for senders who should not have to pay" name="contact" type="email" maxLength={254} defaultValue={d.contact_address} placeholder={`security@${d.name}`}
+        hint="The email then says: “If you believe you received this request in error, please contact this address and request to be added to the whitelist.” Mail to it is never held for payment; spam and blocked senders are still refused. Use an existing mailbox at a protected domain. Empty: the sentence is left out." />
       <Check name="allowAfterPayment" defaultChecked={d.allow_after_payment} label="Who paid once writes to that mailbox for free afterwards" />
     </Part>
     <Part title="Backend">
