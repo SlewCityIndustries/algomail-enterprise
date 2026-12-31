@@ -301,6 +301,77 @@ test('monitor mode delivers everything and notes what would have happened', asyn
   await mail(); await drain();
   assert.equal(backend.got.length, 2); assert.equal(outside.got.length, 0);
 });
+test('monitor mode adds no refusals of its own: no limits, no strict checks, no waiting for DNS', async () => {
+  const s = await getSettings(pool);
+  await saveSettings(pool, { ...s, smtpPerIpPerHour: 1, smtpPerSenderPerHour: 1 });
+  const ask = (recipient: string) => checkRecipient({ recipient, client_address: '192.0.2.77', sender: 'news@busy.test' });
+  await set({ mode: 'monitor' });
+  for (let i = 0; i < 5; i++) assert.equal(await ask('bob@corp.test'), 'OK');
+  backend.rule.rcpt = (a) => (a.startsWith('nobody') ? '550 5.1.1 unknown' : null);
+  assert.match(await ask('nobody2@corp.test'), /^550 5\.1\.1/, 'only what the backend itself refuses');
+  await set({ mode: 'enforce' });
+  assert.equal(await ask('bob@corp.test'), 'strict_checks', 'mail while monitoring did not use up the limit');
+  assert.match(await ask('bob@corp.test'), /^450/);
+  await saveSettings(pool, s);
+
+  const { zone } = await import('./world.js');
+  const broken = createFilterServer(dkim, async (name, type) => { if (name.endsWith('flaky.test')) throw Object.assign(new Error('timeout'), { code: 'ETIMEOUT' }); return (zone[`${type} ${name}`] ?? []).map((t) => [t]); });
+  await listen(broken);
+  const send = async () => createTransport({ host: '127.0.0.1', port: (broken.server.address() as AddressInfo).port, secure: false, ignoreTLS: true })
+    .sendMail({ envelope: { from: 'a@flaky.test', to: 'bob@corp.test' }, raw: await compose({ from: 'a@flaky.test' }) }).then((r) => r.response, (e) => String(e.response));
+  assert.match(await send(), /^451 4\.7\.24/);
+  await set({ mode: 'monitor' });
+  assert.match(await send(), /^250/);
+  assert.equal((await last())!.from_addr, 'a@flaky.test', 'and the sender is collected');
+  await new Promise<void>((ok) => { broken.close(() => ok()); });
+});
+test('sender domains: who wrote in monitor mode, and allowing them before enforcing', async () => {
+  await pool.query('DELETE FROM messages');
+  await set({ mode: 'monitor' });
+  const list = async (query = '') => (await call('GET', `/api/admin/domains/${corp}/senders${query}`, undefined, admin)).body;
+  const names = async (query = '') => (await list(query)).items.map((i: any) => i.domain);
+  await mail(); await mail({ from: 'zoe@stranger.test', to: 'carol@corp.test' }); await mail({ sign: false });
+  await mail({ from: 'dan@friend.test', sign: false });                                  // fails its own p=reject
+  await mail({ from: 'eve@gmail.com', sign: false }); await mail({ from: 'x@mail.eu.stranger.test', sign: 'stranger.test' });
+  await pool.query(`INSERT INTO correspondents (domain_id, address, source) VALUES ($1, 'pal@forwarder.test', 'sent')`, [corp]);
+  await mail({ from: 'pal@forwarder.test' });
+  await mail({ from: 'me@corp.test', sign: false }); await mail({ env: '', headers: 'X: y\r\n', from: 'only@sister.test', sign: false });
+  await mail({ from: 'else@where.test', to: 'x@sister.test', sign: false });              // another protected domain's mail
+
+  const all = await list();
+  assert.equal(all.name, 'corp.test'); assert.equal(all.mode, 'monitor');
+  assert.deepEqual(all.items.map((i: any) => i.domain), ['stranger.test', 'friend.test', 'gmail.com', 'mail.eu.stranger.test', 'forwarder.test'], 'most stopped mail first, own domains left out');
+  const { last_at, ...top } = all.items[0];
+  assert.ok(last_at);
+  assert.deepEqual(top, { sender: 'stranger.test', domain: 'stranger.test', messages: 3, senders: 2, recipients: 2, verified: 2, stopped: 3, refused: 0, examples: ['alice@stranger.test', 'zoe@stranger.test'], rule: null, public: false });
+  assert.equal(all.items[1].refused, 1); assert.equal(all.items[1].verified, 0); assert.equal(all.items[2].public, true);
+  assert.equal(all.items[4].stopped, 0, 'a correspondent writes for free anyway');
+  assert.deepEqual(await names('?show=stopped&q=stranger'), ['stranger.test', 'mail.eu.stranger.test']);
+
+  const at = async (domain: string) => (await list(`?show=all&of=${domain}`)).items.map((i: any) => [i.sender, i.messages, i.verified, i.rule?.value ?? null]);
+  assert.deepEqual(await at('stranger.test'), [['alice@stranger.test', 2, 1, null], ['zoe@stranger.test', 1, 1, null]], 'single addresses, without those at subdomains');
+  assert.equal((await list('?of=gmail.com')).items[0].public, false, 'one address there is nothing to warn about');
+
+  // Rules for one address or one mailbox do not decide for the domain; a pattern for all addresses does.
+  await entry({ action: 'allow', pattern: 'alice@stranger.test' }); await entry({ action: 'allow', pattern: 'al*@stranger.test' });
+  await entry({ action: 'allow', pattern: 'stranger.test', domainId: corp, mailboxId: await box('bob') }); await entry({ action: 'allow', pattern: 'gmail.com', domainId: other });
+  assert.equal((await names()).length, 5);
+  assert.deepEqual((await at('stranger.test')).map((i: any) => i[3]), ['alice@stranger.test', null], 'the address beats the pattern, and zoe has no rule');
+  await entry({ action: 'block', pattern: 'fri*.test' });
+  assert.deepEqual((await list('?show=all&q=friend')).items[0].rule, null, 'this pattern has no @, so it covers addresses at any domain');
+  await entry({ action: 'block', pattern: '*@fri*.test' });
+  assert.deepEqual((await list('?show=all&q=friend')).items[0].rule, { action: 'block', value: '*@fri*.test', level: 'organization' });
+
+  // The page saves its choice like this.
+  const r = await call('POST', '/api/admin/lists/import', { domainId: corp, action: 'allow', text: '*.stranger.test, Chosen from received mail' }, admin);
+  assert.equal(r.body.added, 1);
+  assert.deepEqual(await names(), ['gmail.com', 'forwarder.test'], 'subdomains are covered too');
+  await entry({ action: 'block', pattern: 'eu.stranger.test', domainId: corp, subdomains: true });
+  assert.deepEqual((await list('?show=all&q=stranger')).items.map((i: any) => [i.domain, i.rule.action]), [['stranger.test', 'allow'], ['mail.eu.stranger.test', 'block']], 'the closest domain wins');
+  await set({ mode: 'enforce' });
+  assert.equal(await verdict('new@stranger.test'), 'allowlist'); assert.equal(await verdict('z@mail.eu.stranger.test', { sign: 'stranger.test' }), 'blocked');
+  assert.equal((await call('GET', `/api/admin/domains/${corp}/senders`)).status, 401);
+});
 test('no challenge for lists, robots, bounces or unverified senders', async () => {
   for (const [why, o] of [
     ['mailing list', { headers: 'List-Id: <l.stranger.test>\r\n' }], ['automated message', { headers: 'Auto-Submitted: auto-generated\r\n' }],
@@ -325,7 +396,7 @@ test('postmaster is always open, for the domains and the gateway itself', async 
   assert.equal(await verdict(undefined, { to: 'postmaster@corp.test' }), 'role-address');
   assert.match(await checkRecipient({ recipient: 'postmaster@gw.corp.test' }), /^550/);
   await call('PUT', '/api/admin/settings', { postmasterAddress: 'bob@corp.test' }, admin);
-  assert.equal(await checkRecipient({ recipient: 'postmaster@gw.corp.test' }), 'OK');
+  assert.equal(await checkRecipient({ recipient: 'postmaster@gw.corp.test' }), 'strict_checks');
   const { m } = await mail({ to: 'abuse@gw.corp.test' });
   assert.equal(m.release_reason, 'role-address'); assert.equal(m.rcpt_addr, 'bob@corp.test');
 });
@@ -354,7 +425,7 @@ test('ARC of a forwarder counts only when every seal is from a trusted one', asy
 // ---- Recipients and backends --------------------------------------------------------------------------------------------
 test('unknown recipients are refused at RCPT; an unreachable backend only delays', async () => {
   backend.rule.rcpt = (a) => (a.startsWith('nobody') ? '550 5.1.10 Recipient not found' : null);
-  assert.equal(await checkRecipient({ recipient: 'bob@corp.test' }), 'OK');
+  assert.equal(await checkRecipient({ recipient: 'bob@corp.test' }), 'strict_checks');
   assert.match(await checkRecipient({ recipient: 'nobody@corp.test' }), /^550 5\.1\.1/);
   assert.match(await checkRecipient({ recipient: 'x@elsewhere.test' }), /^554 5\.7\.1 Relay access denied/);
   assert.match(await checkRecipient({ recipient: 'postage@gw.corp.test' }), /^550/);
@@ -363,12 +434,12 @@ test('unknown recipients are refused at RCPT; an unreachable backend only delays
   assert.match(await checkRecipient({ recipient: 'new@corp.test' }), /^451/, 'a broken connector must not look like a missing user');
   await pool.query(`UPDATE recipient_checks SET checked_at = now() - interval '2 days'`);
   await set({ backend_port: 1 });
-  assert.equal(await checkRecipient({ recipient: 'bob@corp.test' }), 'OK', 'known before');
+  assert.equal(await checkRecipient({ recipient: 'bob@corp.test' }), 'strict_checks', 'known before');
   assert.match(await checkRecipient({ recipient: 'other@corp.test' }), /^451/);
   await set({ backend_port: backend.port(), recipient_check: 'list' });
   assert.match(await checkRecipient({ recipient: 'other@corp.test' }), /^550/);
   await call('POST', '/api/admin/mailboxes', { addresses: ['Other@corp.test', 'x@nowhere.test'] }, admin);
-  assert.equal(await checkRecipient({ recipient: 'other+tag@corp.test' }), 'OK');
+  assert.equal(await checkRecipient({ recipient: 'other+tag@corp.test' }), 'strict_checks');
 });
 test('a backend that is down or misconfigured keeps the mail queued, and it arrives later', async () => {
   await entry({ action: 'allow', pattern: 'stranger.test' });
@@ -532,7 +603,7 @@ test('domains through the API: the password is stored encrypted and never shown'
   assert.equal((await call('DELETE', `/api/admin/domains/${r.body.id}`, { confirm: 'new.test' }, admin)).status, 200);
 });
 test('every administrator list and export answers', async () => {
-  for (const path of ['overview', 'domains', 'mailboxes', 'lists', 'correspondents', 'messages?status=undelivered', 'messages?q=100%25', 'payments', 'settings', 'admins', 'tokens', 'audit', 'x402-check', `domains/${corp}/payment-check`]) {
+  for (const path of ['overview', 'domains', 'mailboxes', 'lists', 'correspondents', 'messages?status=undelivered', 'messages?q=100%25', 'payments', 'settings', 'admins', 'tokens', 'audit', 'x402-check', `domains/${corp}/payment-check`, `domains/${corp}/senders?show=all`]) {
     assert.equal((await call('GET', `/api/admin/${path}`, undefined, admin)).status, 200, path);
   }
   const file = await call('GET', '/api/admin/payments.csv', undefined, admin);

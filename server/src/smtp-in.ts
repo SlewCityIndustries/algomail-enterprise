@@ -63,8 +63,10 @@ export function createFilterServer(dkim: Dkim, resolver?: Resolver): SMTPServer 
         const mail = await parseMail(raw);
         const clientIp = session.remoteAddress.replace(/^::ffff:/, '');
         const auth = await checkAuth(raw, { ip: clientIp, helo: session.hostNameAppearsAs || '', sender: envFrom }, mail.fromAddr, dkim, s.trustedArcSealers, resolver);
-        // A DNS hiccup would make a good sender look unverified. Ask for another try, a few times.
-        if (auth.tempError && !auth.ok && !retriedEnough(`${clientIp} ${envFrom} ${mail.messageId}`)) {
+        // A DNS hiccup would make a good sender look unverified. Ask for another try, a few times. In monitor mode nothing
+        // depends on it, so nobody has to wait.
+        const enforcing = [...recipients.values()].some((r) => r.domain.mode === 'enforce');
+        if (enforcing && auth.tempError && !auth.ok && !retriedEnough(`${clientIp} ${envFrom} ${mail.messageId}`)) {
           throw smtpError(451, '4.7.24 Temporary DNS failure while checking the sender, try again later');
         }
         const own = (await rows(pool, 'SELECT name FROM domains')).map((d) => d.name as string);

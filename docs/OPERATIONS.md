@@ -22,6 +22,18 @@ Only verified senders, and never mailing lists, robots, bounces, no-reply addres
 and 500 an hour in total (Settings). Otherwise the gateway would send mail to people whose address was forged. Such mail
 is still held, and the user finds it in the portal and the daily summary.
 
+## Monitor mode
+
+A new domain starts in it, and stays in it until you choose **Start enforcing**. The gateway stands in front of your mail server and collects
+who writes to you, but adds no refusals: spam, forged and blocked mail goes to your server too, marked with what would have happened. No payment
+links, no rate limits, no DNS block lists, no checks of the sending server's greeting. Your own server's spam filter still does its work.
+
+What is still refused, as your mail server would do itself: mail to addresses that it does not have (see "Which recipients exist"), mail over the size limit
+(`MAX_MESSAGE_BYTES`, 36 MB; raise it if your server takes more), broken SMTP, and mail that comes back to the gateway in a loop. If
+your server is down, mail waits in the gateway.
+
+When you are ready: [choose whom to allow](LISTS.md#choosing-from-the-mail-you-received), then start enforcing. You can go back at any time.
+
 ## Monitoring
 
 - `scripts/monitor-check.sh` for cron or an agent: exit code 2 when mail waits too long or the worker is silent.

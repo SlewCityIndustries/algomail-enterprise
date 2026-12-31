@@ -48,6 +48,22 @@ People your company wrote to are allowed without an entry. Per domain you choose
 domain (default) or only to the person who wrote. Entries that you make have priority over this. See them, import them or remove
 them under **Correspondents**.
 
+## Choosing from the mail you received
+
+**Domains, your domain, Choose which senders to allow** lists the domains that wrote to you, and under each its single
+addresses, taken from the message records (kept for a year
+by default). It is made for the time in monitor mode, before you enforce, and works afterwards too. Domains with the most mail that
+would have been held or refused come first. Tick domains or addresses, then allow or block them for this domain or for the whole organization.
+
+- **Public mail service**: anybody can get an address there, as at gmail.com. Allowing it lets nearly everybody in, so open the row and tick single
+  addresses instead.
+- **Never verified**: no mail from there passed SPF, DKIM or DMARC. An allow entry will not help until the sender fixes that, or you
+  add an entry with "Accept without proof".
+- **Would be refused**: spam, or mail that fails its own domain's policy. An allow entry also skips the spam check for verified mail.
+
+"Select all domains without a warning" leaves these out. Domains that already have a rule are hidden unless you choose "All domains". A domain stays
+without a rule when only some of its addresses, or only single mailboxes, have one.
+
 ## Import
 
 One entry per line, a note after a comma, `#` for comments: see `examples/allowlist.csv`. By API:

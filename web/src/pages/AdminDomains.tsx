@@ -59,7 +59,8 @@ function Mode({ d, reload, edit }: { d: any; reload: () => void; edit: boolean }
   const to = d.mode === 'enforce' ? 'monitor' : 'enforce';
   return <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
     <div className="max-w-prose"><h2 className="font-bold">{d.mode === 'enforce' ? 'Enforcing' : 'Monitoring'}</h2><p className="text-soft">{d.mode === 'enforce'
-      ? 'Unknown senders are held and asked for postage. Spam and blocked senders are refused.' : 'All mail is delivered. Messages show what would have happened to each one.'}</p></div>
+      ? 'Unknown senders are held and asked for postage. Spam and blocked senders are refused.' : 'All mail to existing mailboxes is delivered, and nobody is asked to pay. Everybody who writes to you is collected, so that you can allow them before you enforce.'}</p>
+      <Link to={`/admin/domains/${d.id}/senders`} className="font-semibold text-post underline">{d.mode === 'enforce' ? 'See who writes to you' : 'Choose which senders to allow'}</Link></div>
     {edit && <Button kind={to === 'enforce' ? 'primary' : 'plain'} busy={busy} onClick={() => (to === 'monitor' || confirm(`Start holding mail from unknown senders to ${d.name}?`)) && void run(() => api(`/admin/domains/${d.id}`, { mode: to }, 'PATCH'), 'Saved.').then(reload)}>{to === 'enforce' ? 'Start enforcing' : 'Go back to monitoring'}</Button>}
   </Card>;
 }
@@ -92,7 +93,7 @@ function SetupSteps({ d }: { d: any }) {
         {s.scripts ? <><p>In PowerShell with ExchangeOnlineManagement. It only shows what it would do until you remove -WhatIf (docs/MICROSOFT365.md):</p><Code>{s.scripts.lock}</Code></>
           : s.kind === 'google' ? <p>Google Admin: Gmail, Spam, Phishing and Malware, Inbound gateway, with “Reject all mail not from gateway IPs” (docs/GOOGLE-WORKSPACE.md).</p> : <p>Accept port 25 only from this gateway’s address, in the firewall or the mail server (docs/OTHER-BACKENDS.md).</p>}
       </Step>
-      <Step n={6} title="Watch for some days, then enforce"><p>Look at Messages for mail that would have been held, and allow the senders you want.</p></Step>
+      <Step n={6} title="Watch for some days, then enforce"><p><Link to={`/admin/domains/${d.id}/senders`} className="font-semibold text-post underline">Senders</Link> lists every domain and address that wrote to you, with the mail that would have been held first. Tick the ones to allow. Messages shows each email.</p></Step>
     </ol></details></Card>;
 }
 function DomainForm({ d, reload, edit }: { d: any; reload: () => void; edit: boolean }) {

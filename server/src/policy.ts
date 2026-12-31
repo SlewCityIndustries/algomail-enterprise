@@ -30,7 +30,13 @@ const perSender = new HourlyLimit();
 // Whole replies with a number: in this place Postfix would turn DEFER_IF_PERMIT into a permanent refusal.
 const TEMPORARY = '451 4.3.0 Temporary failure, try again later';
 
-/** Answers Postfix for each RCPT TO, so that mail for unknown recipients is refused at once and never bounced. */
+/** Accept, if Postfix's own checks of the sending server agree: a restriction class in postfix/entrypoint.sh. */
+const STRICT = 'strict_checks';
+
+/**
+ * Answers Postfix for each RCPT TO, so that mail for unknown recipients is refused at once and never bounced.
+ * In monitor mode that is the only refusal: no limits and no strict checks, as if the gateway were not there.
+ */
 export async function checkRecipient(a: Record<string, string>): Promise<string> {
   const address = parseAddress(a.recipient ?? '');
   if (!address) return '553 5.1.3 The recipient address is not valid';
@@ -41,13 +47,14 @@ export async function checkRecipient(a: Record<string, string>): Promise<string>
       return `550 5.1.1 Nobody reads mail to this address. To deliver a held email, use the link in our message`;
     }
   }
-  const limited = perIp.over(a.client_address ?? '', s.smtpPerIpPerHour) || (!!a.sender && perSender.over(a.sender.toLowerCase(), s.smtpPerSenderPerHour));
+  const to = address.domain === config.host ? null : await findRecipient(pool, address.address);
+  const monitor = to?.domain.mode === 'monitor';
+  const limited = !monitor && (perIp.over(a.client_address ?? '', s.smtpPerIpPerHour) || (!!a.sender && perSender.over(a.sender.toLowerCase(), s.smtpPerSenderPerHour)));
   if (limited) {
     await count(pool, 'rate_limited');
     return '450 4.7.1 Too much mail from you right now, try again later';
   }
-  if (address.domain === config.host) return 'OK';
-  const to = await findRecipient(pool, address.address);
+  if (address.domain === config.host) return STRICT;
   if (!to) return '554 5.7.1 Relay access denied';
   const exists = await recipientExists(pool, to);
   if (exists === 'unknown') return TEMPORARY;
@@ -55,7 +62,7 @@ export async function checkRecipient(a: Record<string, string>): Promise<string>
     await count(pool, 'unknown_recipient');
     return '550 5.1.1 No such mailbox';
   }
-  return 'OK';
+  return monitor ? 'OK' : STRICT;
 }
 
 /** Postfix policy protocol: name=value lines, an empty line, one "action=" answer. */

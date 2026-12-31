@@ -15,6 +15,7 @@ const user = () => import('./pages/User');
 const mail = () => import('./pages/AdminMail');
 const domains = () => import('./pages/AdminDomains');
 const lists = () => import('./pages/AdminLists');
+const senders = () => import('./pages/AdminSenders');
 const system = () => import('./pages/AdminSystem');
 
 const Root = () => <SessionProvider><Toaster><Suspense fallback={<Loading />}><Outlet /></Suspense></Toaster></SessionProvider>;
@@ -36,7 +37,7 @@ const router = createBrowserRouter([{
     ] },
     { element: <Guard kind="admin" />, children: [
       { path: '/admin', element: page(mail, 'Overview') }, { path: '/admin/mail', element: page(mail, 'Mail') }, { path: '/admin/payments', element: page(mail, 'Payments') },
-      { path: '/admin/domains', element: page(domains, 'Domains') }, { path: '/admin/domains/:id', element: page(domains, 'DomainPage') }, { path: '/admin/users', element: page(domains, 'Mailboxes') },
+      { path: '/admin/domains', element: page(domains, 'Domains') }, { path: '/admin/domains/:id', element: page(domains, 'DomainPage') }, { path: '/admin/domains/:id/senders', element: page(senders, 'Senders') }, { path: '/admin/users', element: page(domains, 'Mailboxes') },
       { path: '/admin/lists', element: page(lists, 'Lists') }, { path: '/admin/correspondents', element: page(lists, 'Correspondents') },
       { path: '/admin/settings', element: page(system, 'Settings') }, { path: '/admin/access', element: page(system, 'Access') }, { path: '/admin/audit', element: page(system, 'Audit') },
     ] },

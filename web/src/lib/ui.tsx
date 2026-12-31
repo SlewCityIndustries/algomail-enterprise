@@ -87,12 +87,12 @@ export function Table({ head, children }: { head: ReactNode[]; children: ReactNo
     </div>
   );
 }
-export const Pager = ({ page, more, go }: { page: number; more: boolean; go: (p: number) => void }) =>
+export const Pager = ({ page, more, go, back = 'Newer', next = 'Older' }: { page: number; more: boolean; go: (p: number) => void; back?: string; next?: string }) =>
   page === 1 && !more ? null : (
     <nav className="flex items-center justify-between border-t border-line p-3" aria-label="Pages">
-      <Button small disabled={page === 1} onClick={() => go(page - 1)}>Newer</Button>
+      <Button small disabled={page === 1} onClick={() => go(page - 1)}>{back}</Button>
       <span className="text-sm text-soft">Page {page}</span>
-      <Button small disabled={!more} onClick={() => go(page + 1)}>Older</Button>
+      <Button small disabled={!more} onClick={() => go(page + 1)}>{next}</Button>
     </nav>
   );
 

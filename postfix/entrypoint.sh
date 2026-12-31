@@ -58,14 +58,15 @@ transport_maps =
 # The gateway process answers for each recipient: protected domain, existing mailbox, rate limit. The protected
 # domains are in its database, so nothing here changes when you add one. If it is down, senders are told to retry.
 smtpd_relay_restrictions = check_policy_service inet:$GATEWAY_ADDR:10040, reject
+# Its answer is OK, a refusal, or the name of this class. Domains in monitor mode get OK: these checks would refuse mail
+# before the gateway could deliver it and write down who sent it.
+smtpd_restriction_classes = strict_checks
+strict_checks =${dnsbl:+$dnsbl} reject_invalid_helo_hostname, reject_non_fqdn_helo_hostname, reject_non_fqdn_sender, reject_unknown_sender_domain, permit
 smtpd_policy_service_default_action = 451 4.3.0 Temporary failure, try again later
 smtpd_policy_service_timeout = 60s
 smtpd_recipient_restrictions = permit
 smtpd_helo_required = yes
 smtpd_delay_reject = yes
-smtpd_client_restrictions =${dnsbl:+$dnsbl} permit
-smtpd_helo_restrictions = reject_invalid_helo_hostname, reject_non_fqdn_helo_hostname, permit
-smtpd_sender_restrictions = reject_non_fqdn_sender, reject_unknown_sender_domain, permit
 smtpd_data_restrictions = reject_unauth_pipelining, permit
 disable_vrfy_command = yes
 strict_rfc821_envelopes = yes

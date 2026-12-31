@@ -17,6 +17,7 @@ import { findProblems } from '../jobs.js';
 import { checkLists, levelOf, parsePattern, putEntry } from '../lists.js';
 import { releaseAllowed, releaseMessage } from '../messages.js';
 import { ALGO, formatAtomic, usdc } from '../pricing.js';
+import { listSenders } from '../senders.js';
 import { serviceFeeInfo } from '../service-fee.js';
 import { algorandCaip2, getSettings, learnToken, NETWORKS, saveSettings, settingsSchema } from '../settings.js';
 import { domainSetup, gatewayRecords, learnAddress } from '../setup.js';
@@ -126,6 +127,13 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       if (!wanted.length) return { problems: ['No postage is set'] };
       try { return { problems: (await checkReceiver(s, d.pay_to_algorand, wanted)).flatMap((x) => (x.problem ? [`${x.symbol}: ${x.problem}`] : [])) }; }
       catch (err) { return { problems: [`The Algorand node did not answer: ${(err as Error).message}`] }; }
+    });
+
+    /** Who has written to this domain, by sender domain, or with ?of= the addresses at one sender domain. The choice is saved with /lists/import. */
+    r.get('/api/admin/domains/:id/senders', async (req) => {
+      const p = paging.extend({ show: z.enum(['open', 'stopped', 'all']).default('open'), of: z.string().trim().toLowerCase().max(253).optional() }).parse(req.query);
+      const d = await domain(req);
+      return { name: d.name, mode: d.mode, ...(await listSenders(pool, d.id, p)) };
     });
 
     // ---- Mailboxes -------------------------------------------------------------------------------------------

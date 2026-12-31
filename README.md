@@ -11,7 +11,8 @@ Microsoft 365, Google Workspace, on-premises Exchange, or any SMTP server.
   asks for a private key. Software agents can pay by [x402](https://www.x402.org).
 - **Mail is not lost.** A sending server gets its "250 OK" only after the message is stored in PostgreSQL. Released mail
   is retried until your backend takes it.
-- **Starts in monitor mode**: everything is delivered, and you see what would have been held.
+- **Starts in monitor mode**: nothing is held, nobody is asked to pay, and every sender is collected, so that you can allow the ones
+  you know with a few clicks before you switch to enforcing.
 - **Bypass protection**: exact steps and a script to make Microsoft 365 or Google refuse mail that skips the gateway.
 - Several domains, several backends, admin portal, self-service for users, REST API, metrics, alerts. MIT license.
 
@@ -84,7 +85,8 @@ real values filled in. **The order matters**, because each step keeps mail flowi
 3. **Set postage and your Algorand address**, and check the address in the portal.
 4. **Change the domain's MX record** to the gateway, and remove all others. Your domain's SPF, DKIM and DMARC stay as they are.
 5. **Lock the backend** a day later, so that nobody can deliver around the gateway.
-6. **Watch in monitor mode, then enforce.**
+6. **Watch in monitor mode, then enforce.** Before you switch, open **Choose which senders to allow** on the domain's page: it lists every
+   domain and address that wrote to you, and you tick the ones that may keep writing for free.
 
 | Backend | Guide |
 |---|---|
