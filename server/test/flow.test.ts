@@ -19,6 +19,7 @@ import { buildApp } from '../src/http/app.js';
 import { alert, alone, sendDigests } from '../src/jobs.js';
 import { putEntry, type NewEntry } from '../src/lists.js';
 import { cleanup, releaseMessage } from '../src/messages.js';
+import { countSenders } from '../src/senders.js';
 import { renderMetrics } from '../src/metrics.js';
 import { runOutbox } from '../src/outbox.js';
 import { reconcileX402, watchPayments } from '../src/payments.js';
@@ -387,6 +388,8 @@ test('sender domains: who wrote in monitor mode, and allowing them before enforc
   await pool.query('DELETE FROM messages');
   await set({ mode: 'monitor' });
   const list = async (query = '') => (await call('GET', `/api/admin/domains/${corp}/senders${query}`, undefined, admin)).body;
+  await pool.query('DELETE FROM sender_count_runs; DELETE FROM sender_counts');
+  assert.equal((await list()).counted_at, null, 'nothing counted yet');
   const names = async (query = '') => (await list(query)).items.map((i: any) => i.domain);
   await mail(); await mail({ from: 'zoe@stranger.test', to: 'carol@corp.test' }); await mail({ sign: false });
   await mail({ from: 'dan@friend.test', sign: false });                                  // fails its own p=reject
@@ -396,7 +399,9 @@ test('sender domains: who wrote in monitor mode, and allowing them before enforc
   await mail({ from: 'me@corp.test', sign: false }); await mail({ env: '', headers: 'X: y\r\n', from: 'only@sister.test', sign: false });
   await mail({ from: 'else@where.test', to: 'x@sister.test', sign: false });              // another protected domain's mail
 
+  await countSenders();
   const all = await list();
+  assert.ok(all.counted_at);
   assert.equal(all.name, 'corp.test'); assert.equal(all.mode, 'monitor');
   assert.deepEqual(all.items.map((i: any) => i.domain), ['stranger.test', 'friend.test', 'gmail.com', 'mail.eu.stranger.test', 'forwarder.test'], 'most stopped mail first, own domains left out');
   const { last_at, ...top } = all.items[0];
@@ -426,6 +431,13 @@ test('sender domains: who wrote in monitor mode, and allowing them before enforc
   assert.deepEqual(await names(), ['gmail.com', 'forwarder.test'], 'subdomains are covered too');
   await entry({ action: 'block', pattern: 'eu.stranger.test', domainId: corp, subdomains: true });
   assert.deepEqual((await list('?show=all&q=stranger')).items.map((i: any) => [i.domain, i.rule.action]), [['stranger.test', 'allow'], ['mail.eu.stranger.test', 'block']], 'the closest domain wins');
+  // Counted again only when it is due, and then without what has become too old or has gone.
+  await mail({ from: 'late@gmail.com', sign: false }); await countSenders();
+  assert.equal((await list('?show=all&q=gmail')).items[0].messages, 1, 'not due yet');
+  await pool.query(`UPDATE messages SET received_at = now() - interval '91 days' WHERE from_addr = 'eve@gmail.com'; DELETE FROM messages WHERE from_addr = 'pal@forwarder.test'`);
+  await pool.query(`UPDATE sender_count_runs SET next_at = now() - interval '1 second'`); await countSenders();
+  assert.deepEqual((await list('?show=all&q=gmail')).items[0].examples, ['late@gmail.com']);
+  assert.deepEqual(await names('?show=all&q=forwarder'), []);
   await set({ mode: 'enforce' });
   assert.equal(await verdict('new@stranger.test'), 'allowlist'); assert.equal(await verdict('z@mail.eu.stranger.test', { sign: 'stranger.test' }), 'blocked');
   assert.equal((await call('GET', `/api/admin/domains/${corp}/senders`)).status, 401);
@@ -566,6 +578,47 @@ test('a message that the backend refuses for good is kept, and the verified send
   backend.rule.data = undefined!;
   await call('POST', `/api/admin/messages/${m.id}/retry`, {}, admin); await drain();
   assert.equal(backend.got.length, 1);
+});
+test('cleanup: in steps, each kind of mail at its time', async () => {
+  const s = await getSettings(pool);
+  const N = 1200;   // more than the first step
+  await pool.query('DELETE FROM contents c WHERE NOT EXISTS (SELECT 1 FROM messages WHERE content_id = c.id)');
+  const add = async (subject: string, columns: string, values: string, sent = '') => {
+    await pool.query(`WITH c AS (INSERT INTO contents (raw, created_at) SELECT 'x', now() - interval '2 hours' FROM generate_series(1, ${N}) RETURNING id),
+      m AS (INSERT INTO messages (domain_id, content_id, source, rcpt_addr, rcpt_base, size, subject, ${columns}) SELECT '${corp}', id, 'smtp', 'bob@corp.test', 'bob@corp.test', 1, '${subject}', ${values} FROM c RETURNING id)
+      INSERT INTO outbox (message_id, kind, rcpt, status) SELECT id, 'relay', 'bob@corp.test', '${sent}' FROM m WHERE '${sent}' <> ''`);
+  };
+  await add('waiting', 'status, expires_at', `'held', now() + interval '1 day'`);
+  await add('due', 'status, expires_at', `'held', now() - interval '1 hour'`);
+  await add('ended', 'status, expires_at', `'expired', now() - interval '8 days'`);
+  await add('deleted', 'status, expires_at', `'deleted', now() + interval '1 day'`);
+  await add('fresh', 'status, released_at', `'released', now()`, 'sent');
+  await add('relayed', 'status, released_at', `'released', now() - interval '${s.releasedDays + 1} days'`, 'sent');
+  await add('stuck', 'status, released_at', `'released', now() - interval '${s.releasedDays + 1} days'`, 'queued');
+  await add('ancient', 'status, released_at, received_at', `'released', now() - interval '4000 days', now() - interval '4000 days'`, 'sent');
+  await pool.query(`INSERT INTO contents (raw, created_at) SELECT 'x', now() - interval '3 hours' FROM generate_series(1, ${N}); INSERT INTO contents (raw) VALUES ('just arriving');
+    INSERT INTO contents (raw, created_at) SELECT convert_to(repeat('x', 30000000), 'UTF8'), now() - interval '4 hours' FROM generate_series(1, 6)`);   // more than one step by size
+  // Somebody pays for one of them at this moment: it is left alone.
+  const payer = await pool.connect();
+  const paid = (await one(pool, `SELECT id FROM messages WHERE subject = 'ended' LIMIT 1`))!.id;
+  const slow: string[] = [];
+  const q = { query: async (sql: string, params: unknown[]) => {   // the database gives up on large steps
+    if (Number(params?.at(-1)) > 1000) { slow.push(sql); throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); }
+    return pool.query(sql, params);
+  } } as unknown as typeof pool;
+  try {
+    await payer.query('BEGIN');
+    await releaseMessage(payer, paid, 'paid');
+    await cleanup(q, s);
+    await payer.query('COMMIT');
+  } finally { payer.release(); }
+  assert.ok(slow.length);
+  const left = Object.fromEntries((await pool.query(`SELECT subject, string_agg(DISTINCT status, ',') AS status, count(*)::int AS n, count(content_id)::int AS contents FROM messages WHERE subject = ANY($1) GROUP BY 1`,
+    [['waiting', 'due', 'ended', 'deleted', 'fresh', 'relayed', 'stuck', 'ancient']])).rows.map((r) => [r.subject, [r.status, r.n, r.contents]]));
+  assert.deepEqual(left, { waiting: ['held', N, N], due: ['expired', N, N], ended: ['expired,released', N, 1], deleted: ['deleted', N, 0], fresh: ['released', N, N], relayed: ['released', N, 0], stuck: ['released', N, N] });
+  assert.equal((await one(pool, `SELECT count(*)::int AS n FROM contents c WHERE NOT EXISTS (SELECT 1 FROM messages WHERE content_id = c.id)`))!.n, 1, 'only the content that is just arriving');
+  await pool.query(`DELETE FROM messages WHERE subject = ANY($1)`, [['waiting', 'due', 'ended', 'deleted', 'fresh', 'relayed', 'stuck']]);
+  await pool.query('DELETE FROM contents c WHERE NOT EXISTS (SELECT 1 FROM messages WHERE content_id = c.id)');
 });
 test('a second smart host takes over when the first is unreachable', async () => {
   await entry({ action: 'allow', pattern: 'stranger.test' });

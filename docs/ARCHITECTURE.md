@@ -6,7 +6,7 @@
 |---|---|---|
 | `postfix` | Port 25: TLS, protocol checks, connection limits, DNS block lists. Queues only the gateway's own notices. | internet, mail |
 | `gateway` | Port 10040: answers Postfix for every recipient. Port 2525: takes each whole message **before** Postfix accepts it, checks it, decides, stores. | mail, backend, egress |
-| `worker` | Relays accepted mail, writes payment links and bounces, watches Algorand, daily summaries, alerts, cleanup. Can run several times. | mail, backend, egress |
+| `worker` | Relays accepted mail, writes payment links and bounces, watches Algorand, daily summaries, alerts, counts for the Senders page, cleanup. Can run several times. | mail, backend, egress |
 | `api` | Portal API, payment pages, x402, metrics. Has no access to the DKIM key. | backend, egress |
 | `web`, `proxy`, `certbot`, `certsync` | The portal's files, HTTPS, certificates, and the certificate's way to Postfix. | proxy |
 | `db` | PostgreSQL: everything that must survive. | backend (no way out) |
@@ -70,7 +70,7 @@ erDiagram
 
 `server/migrations/001_init.sql` is the full schema, with comments. A list entry with neither domain nor mailbox applies to
 the whole organization. Other tables: `settings`, `recipient_checks` (which recipients the backend knows), `sent_refs`
-(hashes of sent Message-IDs), `api_tokens`, `admin_invites`, `login_links`, `counters`, `heartbeats`, and `audit_log`, which a
+(hashes of sent Message-IDs), `sender_counts` and `sender_count_runs` (who wrote to each domain, counted in the background), `api_tokens`, `admin_invites`, `login_links`, `counters`, `heartbeats`, and `audit_log`, which a
 trigger makes append-only.
 
 ## Code

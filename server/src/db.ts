@@ -42,6 +42,7 @@ export async function tx<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<
 /** Applies migrations/*.sql in order, each once. The lock lets api and mailer start together. */
 export async function migrate(dir = process.env.MIGRATIONS_DIR ?? 'migrations'): Promise<void> {
   await tx(async (c) => {
+    await c.query('SET LOCAL statement_timeout = 0');   // an index on a large table takes its time
     await c.query('SELECT pg_advisory_xact_lock(7305402)');
     await c.query('CREATE TABLE IF NOT EXISTS migrations (name text PRIMARY KEY, at timestamptz DEFAULT now())');
     const done = new Set((await rows(c, 'SELECT name FROM migrations')).map((r) => r.name));

@@ -12,7 +12,7 @@ interface Sender {
   sender: string; domain: string; messages: number; senders: number; recipients: number; verified: number; stopped: number; refused: number;
   examples: string[]; last_at: string; public: boolean; rule: { action: 'allow' | 'block'; value: string; level: string } | null;
 }
-interface Answer { name: string; mode: string; items: Sender[]; more: boolean }
+interface Answer { name: string; mode: string; items: Sender[]; more: boolean; days: number; counted_at: string | null }
 interface Choice { chosen: ReadonlyMap<string, Sender>; pick: (list: Sender[], on: boolean) => void; edit: boolean; monitor: boolean }
 const SHOW = [['open', 'Without a rule'], ['stopped', 'Without a rule, mail stopped'], ['all', 'All domains']] as const;
 const risky = (s: Sender) => s.public || !s.verified || s.refused > 0;
@@ -54,7 +54,7 @@ export function Senders() {
 
   return <>
     <PageTitle lead={<><Link to={`/admin/domains/${id}`} className="underline">Back to {data.name}</Link>. {monitor
-      ? 'All mail is delivered, and everybody who writes to you is collected here. Allow the senders you know before you start enforcing: their mail then stays free.' : 'Everybody who wrote to you. Allowed senders write for free.'}</>}>Senders</PageTitle>
+      ? 'All mail is delivered, and everybody who writes to you is collected here. Allow the senders you know before you start enforcing: their mail then stays free.' : 'Everybody who wrote to you. Allowed senders write for free.'}{data.counted_at && ` Mail of the last ${data.days} days, counted ${when(data.counted_at)}.`}</>}>Senders</PageTitle>
     <ErrorText error={error} />
     <Card>
       <FilterBar options={SHOW} value={show} set={(v) => { setShow(v); setPage(1); }} q={q} setQ={(v) => { setQ(v); setPage(1); }} placeholder="Domain" />
@@ -64,7 +64,7 @@ export function Senders() {
           <Row s={s} {...choice} open={open === s.sender} toggle={() => setOpen(open === s.sender ? '' : s.sender)} />
           {open === s.sender && <Addresses key={saves} id={id!} of={s.sender} {...choice} />}
         </Fragment>)}
-      </Table> : <Empty title={q ? 'No domain matches' : show === 'all' ? 'No mail yet' : 'Nothing left to decide'}>{!q && (show === 'all' ? 'Senders appear here as soon as they write to you.' : 'New senders appear here with their first email.')}</Empty>}
+      </Table> : <Empty title={!data.counted_at ? 'Counting your mail' : q ? 'No domain matches' : show === 'all' ? 'No mail yet' : 'Nothing left to decide'}>{!data.counted_at ? 'The senders of this domain are being counted for the first time. Come back in a few minutes.' : !q && (show === 'all' ? 'Senders appear here soon after they write to you.' : 'New senders appear here soon after their first email.')}</Empty>}
       <Pager page={page} more={data.more} go={setPage} back="Previous" next="Next" />
     </Card>
     {edit && chosen.size > 0 && <div className="sticky bottom-4 z-10 mt-4"><Card className="flex flex-wrap items-end gap-x-5 gap-y-3 p-4 shadow-xl">

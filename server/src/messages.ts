@@ -197,22 +197,67 @@ export async function releaseAllowed(q: Queryable, scope: { domainId: string | n
   return released;
 }
 
-/** Periodic cleanup. Records stay for a while for the statistics; the content goes first. */
-export async function cleanup(q: Queryable, s: Settings): Promise<void> {
-  const expired = await rows(q, `UPDATE messages SET status = 'expired' WHERE status IN ('held','blocked') AND expires_at < now() RETURNING id`);
-  if (expired.length) await audit(q, 'system', 'messages.expired', '', { count: expired.length });
+/**
+ * Periodic cleanup. Records stay for a while for the statistics; the content goes first. Everything happens in steps of
+ * about a second that are each final, so a backlog of any size, after an outage or a shorter retention, is worked off
+ * without running into the statement timeout, and a restart in the middle loses nothing.
+ */
+export async function cleanup(q: Queryable, s: Settings, goOn: () => boolean = () => true): Promise<void> {
+  /** Repeats a statement whose last parameter is the size of a step. "done" tells from the result whether that was the last one. */
+  const steps = async (run: (size: number) => Promise<{ done: boolean }>): Promise<void> => {
+    for (let size = 500; goOn();) {
+      const started = Date.now();
+      try {
+        if ((await run(size)).done) return;
+      } catch (err) {
+        if ((err as { code?: string }).code !== '57014' || size === 1) throw err;   // 57014: the statement timeout
+        size = Math.max(1, Math.floor(size / 10));
+        continue;
+      }
+      const ms = Date.now() - started;
+      if (ms < 500) size = Math.min(10_000, size * 2); else if (ms > 2000) size = Math.max(1, Math.floor(size / 2));
+    }
+  };
+  /**
+   * Changes the rows that "where" finds. They are locked while they are looked up, which checks the condition again:
+   * a payment that releases a message at this very moment must win. Rows somebody else works on wait for the next run.
+   */
+  const each = async (change: string, table: string, where: string, params: unknown[] = [], key = 'id'): Promise<number> => {
+    let total = 0;
+    await steps(async (size) => {
+      const n = (await q.query(`${change} WHERE ${key} = ANY(ARRAY(SELECT ${key} FROM ${table} t WHERE ${where} LIMIT $${params.length + 1} FOR UPDATE SKIP LOCKED))`, [...params, size])).rowCount ?? 0;
+      total += n;
+      return { done: n < size };
+    });
+    return total;
+  };
+  const expired = await each(`UPDATE messages SET status = 'expired'`, 'messages', `status IN ('held','blocked') AND expires_at < now()`);
+  if (expired) await audit(q, 'system', 'messages.expired', '', { count: expired });
   // Expired content is kept one more week, so a payment that arrives late still delivers the message. Content that
   // the backend has not taken is kept until an administrator has dealt with it, or for 90 days.
-  await q.query(
-    `UPDATE messages m SET content_id = NULL WHERE content_id IS NOT NULL AND (
-       status = 'deleted' OR (status = 'expired' AND expires_at < now() - interval '7 days') OR
-       (status = 'released' AND released_at < now() - make_interval(days => $1)
-          AND (released_at < now() - interval '90 days' OR EXISTS (SELECT 1 FROM outbox o WHERE o.message_id = m.id AND o.kind = 'relay' AND o.status = 'sent'))))`,
-    [s.releasedDays]);
-  await q.query(`DELETE FROM contents c WHERE created_at < now() - interval '1 hour' AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.content_id = c.id)`);
-  await q.query(`DELETE FROM messages WHERE received_at < now() - make_interval(days => $1) AND status NOT IN ('held','settling')`, [s.recordDays]);
-  await q.query(`DELETE FROM outbox WHERE message_id IS NULL AND created_at < now() - interval '30 days'`);
-  await q.query(`DELETE FROM sent_refs WHERE at < now() - interval '180 days'`);
+  const drop = `UPDATE messages SET content_id = NULL`;
+  await each(drop, 'messages', `content_id IS NOT NULL AND status IN ('expired','deleted') AND (status = 'deleted' OR expires_at < now() - interval '7 days')`);
+  await each(drop, 'messages', `content_id IS NOT NULL AND status = 'released' AND released_at < now() - make_interval(days => $1)
+    AND (released_at < now() - interval '90 days' OR EXISTS (SELECT 1 FROM outbox o WHERE o.message_id = t.id AND o.kind = 'relay' AND o.status = 'sent'))`, [s.releasedDays]);
+  await each('DELETE FROM messages', 'messages', `received_at < now() - make_interval(days => $1) AND status NOT IN ('held','settling')`, [s.recordDays]);
+  // Content without a message. This walks through all of it once, oldest first, and remembers where it is. Deleting takes as
+  // long as the content is large, so a step also ends after 100 MB.
+  let at = '-infinity', id = '00000000-0000-0000-0000-000000000000';
+  await steps(async (size) => {
+    const r = await one(q,
+      `WITH page AS MATERIALIZED (
+         SELECT id, created_at, CASE WHEN NOT EXISTS (SELECT 1 FROM messages m WHERE m.content_id = c.id) THEN octet_length(raw) END AS orphaned
+           FROM contents c WHERE created_at < now() - interval '1 hour' AND (created_at, id) > ($1::timestamptz, $2::uuid) ORDER BY created_at, id LIMIT $3),
+       step AS MATERIALIZED (SELECT * FROM (
+         SELECT *, sum(orphaned) OVER (ORDER BY created_at, id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS before FROM page) p WHERE COALESCE(before, 0) < 100000000),
+       gone AS (DELETE FROM contents WHERE id = ANY(ARRAY(SELECT id FROM step WHERE orphaned IS NOT NULL)))
+       SELECT created_at::text AS at, id, (SELECT count(*)::int FROM step) AS n FROM step ORDER BY created_at DESC, id DESC LIMIT 1`, [at, id, size]);
+    if (!r) return { done: true };
+    ({ at, id } = r as { at: string; id: string });
+    return { done: false };
+  });
+  await each('DELETE FROM outbox', 'outbox', `message_id IS NULL AND created_at < now() - interval '30 days'`);
+  await each('DELETE FROM sent_refs', 'sent_refs', `at < now() - interval '180 days'`, [], 'ref');
   await q.query(`DELETE FROM recipient_checks WHERE checked_at < now() - interval '30 days'`);
   for (const table of ['sessions', 'admin_invites', 'login_links']) await q.query(`DELETE FROM ${table} WHERE expires_at < now()`);
 }

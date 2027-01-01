@@ -9,6 +9,7 @@ import { log } from './log.js';
 import { cleanup } from './messages.js';
 import { runOutbox } from './outbox.js';
 import { reconcileX402, watchPayments } from './payments.js';
+import { countSenders } from './senders.js';
 import { getSettings } from './settings.js';
 
 /** The sending process: relays to the backends, writes notices, watches the chain. Run as many as you like. */
@@ -40,7 +41,8 @@ every('payments', 4, () => alone('payments', watchPayments));
 every('x402', 15, () => alone('x402', reconcileX402));
 every('digest', 900, () => alone('digest', sendDigests));
 every('alerts', 60, () => alone('alerts', alert));
-every('cleanup', 3600, () => alone('cleanup', async () => cleanup(pool, await getSettings(pool))));
+every('cleanup', 3600, () => alone('cleanup', async () => cleanup(pool, await getSettings(pool), () => !stopping)));
+every('senders', 30, () => alone('senders', countSenders));
 every('heartbeat', 60, () => beat(`worker:${hostname()}`));
 log.info('worker is running');
 

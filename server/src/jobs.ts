@@ -54,7 +54,7 @@ export async function findProblems(): Promise<Problem[]> {
   const failed = await one(pool, `SELECT count(*)::int AS n FROM outbox WHERE kind = 'relay' AND status = 'failed' AND next_attempt_at > now() - interval '1 day'`);
   if (failed!.n) problems.push({ key: 'refused', text: `The backend refused ${failed!.n} ${failed!.n === 1 ? 'email' : 'emails'} for good in the last day` });
   for (const h of await rows(pool, `SELECT name, at, error FROM heartbeats WHERE name LIKE 'job:%' AND at > now() - interval '7 days'
-      AND (error IS NOT NULL OR at < now() - CASE name WHEN 'job:cleanup' THEN interval '3 hours' WHEN 'job:digest' THEN interval '1 hour' ELSE interval '10 minutes' END)`)) {
+      AND (error IS NOT NULL OR at < now() - CASE name WHEN 'job:cleanup' THEN interval '3 hours' WHEN 'job:senders' THEN interval '3 hours' WHEN 'job:digest' THEN interval '1 hour' ELSE interval '10 minutes' END)`)) {
     problems.push({ key: h.name, text: h.error ? `The background job "${h.name.slice(4)}" fails: ${h.error}` : `The background job "${h.name.slice(4)}" has not run since ${h.at.toISOString()}` });
   }
   for (const d of await rows(pool, `SELECT name FROM domains WHERE active AND mode = 'enforce' AND (pay_to_algorand = '' OR (postage_usdc IS NULL AND postage_algo IS NULL))`)) {
